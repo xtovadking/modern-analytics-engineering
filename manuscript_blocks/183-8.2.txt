@@ -1,0 +1,18 @@
+# config.properties
+http-server.authentication.type=PASSWORD
+http-server.https.enabled=true
+http-server.https.port=8443
+http-server.https.keystore.path=/etc/trino/server.pem
+internal-communication.shared-secret=${ENV:TRINO_INTERNAL_SECRET}
+
+# password-authenticator.properties
+password-authenticator.name=file
+file.password-file=/etc/trino/password.db
+
+# group-provider.properties
+group-provider.name=file
+file.group-file=/etc/trino/groups.txt
+
+# access-control.properties
+access-control.name=file
+security.config-file=/etc/trino/rules.json

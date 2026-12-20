@@ -1,0 +1,3 @@
+execution.checkpointing.dir: file:///opt/flink/state/checkpoints
+execution.checkpointing.savepoint-dir: file:///opt/flink/state/savepoints
+execution.checkpointing.externalized-checkpoint-retention: RETAIN_ON_CANCELLATION

@@ -1,0 +1,31 @@
+version: 2
+
+models:
+  - name: fct_sales
+    description: Historical sales facts at order-line grain.
+    columns:
+      - name: order_line_id
+        data_tests: [unique, not_null]
+
+      - name: product_valid_from
+        data_tests: [not_null]
+
+      - name: order_status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["COMPLETED", "CANCELLED"]
+
+      - name: recognized_revenue
+        description: Revenue recognized from completed orders.
+        data_tests: [not_null]
+
+  - name: daily_sales_metrics
+    description: Governed daily sales measurements.
+    columns:
+      - name: order_date
+        data_tests: [unique, not_null]
+
+      - name: completed_revenue
+        data_tests: [not_null]

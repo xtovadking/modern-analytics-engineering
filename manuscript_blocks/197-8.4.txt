@@ -1,0 +1,12 @@
+SELECT
+    COUNT_IF(
+        column_name = 'order_date'
+        AND data_type = 'date'
+    ) = 1
+    AND COUNT_IF(
+        column_name = 'completed_revenue'
+        AND starts_with(data_type, 'decimal(')
+    ) = 1 AS contract_valid
+FROM emap.information_schema.columns
+WHERE table_schema = 'gold'
+  AND table_name = 'daily_sales_metrics';

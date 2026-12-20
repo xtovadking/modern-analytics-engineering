@@ -1,0 +1,7 @@
+orders = read_postgres(spark, """
+    SELECT l.order_line_id, l.order_id, l.product_id,
+           l.quantity, l.unit_price, o.order_status,
+           o.order_date
+    FROM source.order_lines l
+    JOIN source.orders o ON l.order_id = o.order_id
+""", schema + ", order_date DATE").cache()

@@ -1,0 +1,28 @@
+x-flink: &flink
+  image: flink:${FLINK_VERSION}-scala_2.12-java17
+  volumes:
+    - type: bind
+      source: >-
+        ./infra/flink/lib/flink-sql-connector-kafka-3.4.0-1.20.jar
+      target: /opt/flink/lib/kafka-connector.jar
+      read_only: true
+    - ./streaming/flink:/workspace/flink:ro
+  environment:
+    FLINK_PROPERTIES: |
+      jobmanager.rpc.address: flink-jobmanager
+      rest.address: flink-jobmanager
+      taskmanager.numberOfTaskSlots: 2
+      parallelism.default: 2
+
+services:
+  flink-jobmanager:
+    <<: *flink
+    command: jobmanager
+    ports:
+      - "127.0.0.1:8081:8081"
+
+  flink-taskmanager:
+    <<: *flink
+    command: taskmanager
+    depends_on:
+      - flink-jobmanager

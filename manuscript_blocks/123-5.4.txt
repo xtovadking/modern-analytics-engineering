@@ -1,0 +1,3 @@
+SELECT source.set_order_status(
+    102, 'CANCELLED', 'emap-order-102-cancelled-v1'
+);

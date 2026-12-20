@@ -1,0 +1,4 @@
+{
+  "backend": "lakehouse",
+  "report": "reports/airflow/<approved-run-key>"
+}

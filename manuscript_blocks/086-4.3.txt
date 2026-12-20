@@ -1,0 +1,13 @@
+emap:
+  target: dev
+  outputs:
+    dev:
+      type: trino
+      method: none
+      user: emap_dbt
+      host: 127.0.0.1
+      port: 8085
+      http_scheme: http
+      database: emap
+      schema: gold
+      threads: 2

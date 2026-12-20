@@ -1,0 +1,21 @@
+image:
+  tag: "484"
+
+server:
+  workers: 2
+
+coordinator:
+  jvm:
+    maxHeapSize: "2G"
+
+worker:
+  jvm:
+    maxHeapSize: "2G"
+
+service:
+  type: ClusterIP
+
+catalogs:
+  tpch: |
+    connector.name=tpch
+    tpch.splits-per-node=4

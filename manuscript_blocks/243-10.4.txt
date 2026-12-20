@@ -1,0 +1,11 @@
+set -e -o pipefail
+.venv/bin/python operations/read_sales.py \
+    operations/warehouse_route.json 2026-01-01 \
+    > "$REPORT/warehouse_delivery.json"
+
+.venv/bin/python operations/read_sales.py \
+    operations/lakehouse_route.json 2026-01-01 \
+    > "$REPORT/lakehouse_delivery.json"
+
+cmp "$REPORT/warehouse_delivery.json" \
+    "$REPORT/lakehouse_delivery.json"

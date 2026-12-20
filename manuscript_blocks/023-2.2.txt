@@ -1,0 +1,5 @@
+RUSTFS_ACCESS_KEY=EMAPSTORAGE
+RUSTFS_SECRET_KEY=replace_with_generated_secret
+POLARIS_DB_PASSWORD=replace_with_generated_secret
+POLARIS_CLIENT_ID=emap_admin
+POLARIS_CLIENT_SECRET=replace_with_generated_secret

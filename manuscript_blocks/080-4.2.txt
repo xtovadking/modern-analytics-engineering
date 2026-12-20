@@ -1,0 +1,8 @@
+CREATE OR REPLACE VIEW emap.gold.v_dim_product
+SECURITY INVOKER AS
+SELECT
+    product_id,
+    category,
+    valid_from,
+    valid_to
+FROM emap.silver.dim_products;

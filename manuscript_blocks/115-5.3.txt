@@ -1,0 +1,12 @@
+CREATE ROLE emap_cdc LOGIN REPLICATION;
+
+GRANT CONNECT ON DATABASE emap TO emap_cdc;
+
+GRANT USAGE ON SCHEMA source TO emap_cdc;
+
+GRANT SELECT ON source.orders,
+    source.order_lines, source.products TO emap_cdc;
+
+CREATE PUBLICATION emap_cdc_publication
+FOR TABLE source.orders,
+    source.order_lines, source.products;

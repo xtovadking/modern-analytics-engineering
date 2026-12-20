@@ -1,0 +1,5 @@
+DESCRIBE TABLE emap.lab.order_lines;
+
+SELECT spec_id, COUNT(*) AS file_count
+FROM emap.lab.order_lines.files
+GROUP BY spec_id;

@@ -1,0 +1,30 @@
+import json
+from hashlib import sha256
+from pathlib import Path
+from airflow.sdk import get_current_context
+
+def run_directory():
+    run_id = get_current_context()["run_id"]
+    key = sha256(run_id.encode()).hexdigest()[:24]
+    path = Path(os.environ["EMAP_ROOT"]) / "reports/airflow" / key
+    return path
+
+@task(retries=0, execution_timeout=timedelta(minutes=30))
+def run_stage(stage):
+    root = run_directory()
+    if stage == "stage_products":
+        root.mkdir(parents=True, exist_ok=False)
+        (root / "run_started.json").write_text(json.dumps({
+            "run_id": get_current_context()["run_id"]
+        }))
+    if (root / "quarantine.json").exists() or (root / "accepted.json").exists():
+        raise RuntimeError("Use a new run, not a quarantined directory")
+    subprocess.run(
+        ["bash", "orchestration/run_emap.sh", stage],
+        cwd=os.environ["EMAP_ROOT"],
+        env={
+            **os.environ,
+            "EMAP_RUN_DIR": str(run_directory())
+        },
+        check=True
+    )

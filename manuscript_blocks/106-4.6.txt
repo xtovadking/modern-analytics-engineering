@@ -1,0 +1,6 @@
+SELECT
+    order_line_id,
+    COUNT(*) AS record_count
+FROM emap.gold.fct_sales
+GROUP BY order_line_id
+HAVING COUNT(*) > 1;

@@ -1,0 +1,4 @@
+EXPLAIN ANALYZE
+SELECT SUM(line_amount)
+FROM emap.lab.performance_sales
+WHERE order_date = DATE '2026-01-01';

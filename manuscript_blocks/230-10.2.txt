@@ -1,0 +1,2 @@
+up{job="emap-trino"}
+avg_over_time(up{job="emap-trino"}[30d])

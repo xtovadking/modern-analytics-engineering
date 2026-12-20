@@ -1,0 +1,23 @@
+{
+  "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+  "tasks.max": "1",
+  "database.hostname": "postgres",
+  "database.port": "5432",
+  "database.user": "emap_cdc",
+  "database.password": "${env:EMAP_CDC_PASSWORD}",
+  "database.dbname": "emap",
+  "topic.prefix": "emap.cdc",
+  "plugin.name": "pgoutput",
+  "slot.name": "emap_cdc_slot",
+  "publication.name": "emap_cdc_publication",
+  "publication.autocreate.mode": "disabled",
+  "table.include.list": "source\\.orders,source\\.order_lines,source\\.products",
+  "snapshot.mode": "initial",
+  "decimal.handling.mode": "string",
+  "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+  "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+  "key.converter.schemas.enable": "false",
+  "value.converter.schemas.enable": "false",
+  "topic.creation.default.replication.factor": "1",
+  "topic.creation.default.partitions": "3"
+}

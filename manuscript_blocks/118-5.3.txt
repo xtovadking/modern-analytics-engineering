@@ -1,0 +1,6 @@
+dc exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
+  --bootstrap-server kafka:29092 \
+  --topic emap.cdc.source.orders \
+  --from-beginning \
+  --property print.key=true \
+  --max-messages 3

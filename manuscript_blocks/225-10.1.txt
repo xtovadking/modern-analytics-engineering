@@ -1,0 +1,8 @@
+helm upgrade --install emap-query trino/trino \
+    --version 1.45.0 \
+    --namespace emap-lab \
+    --create-namespace \
+    -f infra/kubernetes/trino-values.yaml \
+    --atomic --wait --timeout 10m
+
+kubectl -n emap-lab get pods,deployments,services

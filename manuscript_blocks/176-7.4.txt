@@ -1,0 +1,19 @@
+@task(trigger_rule="one_failed")
+def quarantine_run():
+    root = run_directory()
+    root.mkdir(parents=True, exist_ok=True)
+    for artifact in ("accepted.json", "governance_release.json"):
+        (root / artifact).unlink(missing_ok=True)
+    path = root / "quarantine.json"
+    path.write_text(json.dumps({
+        "run_id": get_current_context()["run_id"],
+        "status": "quarantined",
+        "release_authorized": False
+    }, indent=2))
+
+    raise RuntimeError("EMAP execution quarantined")
+
+quarantine = quarantine_run()
+
+for stage_task in tasks:
+    stage_task >> quarantine

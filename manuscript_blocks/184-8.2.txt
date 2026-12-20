@@ -1,0 +1,2 @@
+sales_reader:emap_analyst
+sales_steward:emap_steward

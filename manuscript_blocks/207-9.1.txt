@@ -1,0 +1,1 @@
+trino://emap_bi:PASSWORD@localhost:8443/emap/gold

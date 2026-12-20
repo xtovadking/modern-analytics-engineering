@@ -1,0 +1,3 @@
+SELECT *
+FROM emap.gold.order_event_windows_validation
+ORDER BY window_start;

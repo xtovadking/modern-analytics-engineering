@@ -1,0 +1,55 @@
+import os
+import psycopg
+from psycopg.rows import dict_row
+
+with psycopg.connect(
+    host="127.0.0.1", port=5433, dbname="emap",
+    user="emap_ingest",
+    password=os.environ["EMAP_INGEST_PASSWORD"],
+    row_factory=dict_row
+) as db:
+    db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    for table, pk in keys.items():
+        query = f"SELECT * FROM source.{table}"
+        if table == "orders":
+            query = """
+                SELECT order_id, order_status,
+                order_date - DATE '1970-01-01' AS order_date
+                FROM source.orders
+            """
+
+        expected = {row[pk]: row for row in db.execute(query)}
+
+        if state[table] != expected:
+            raise ValueError(f"Reconciliation failed: {table}")
+
+revenue = sum(
+    row["quantity"] * row["unit_price"]
+    for row in state["order_lines"].values()
+    if state["orders"][row["order_id"]]["order_status"]
+    == "COMPLETED"
+)
+
+if (snapshots != set(keys) or transitions[-2:] != ["CANCELLED", "COMPLETED"]
+        or revenue != Decimal("45.00")):
+    raise RuntimeError("CDC replay contract failed")
+
+from pathlib import Path
+target = Path("datasets/staged/cdc_order_lines.json")
+target.parent.mkdir(parents=True, exist_ok=True)
+rows = [
+    {**line, "order_date": state["orders"][line["order_id"]]["order_date"],
+     "order_status": state["orders"][line["order_id"]]["order_status"]}
+    for line in state["order_lines"].values()
+]
+tmp = target.with_suffix(".tmp")
+tmp.write_text(json.dumps(rows, default=str))
+tmp.replace(target)
+
+print(json.dumps({
+    "status": "passed",
+    "completed_revenue": str(revenue),
+    "partition_watermarks": watermarks,
+    "rows": len(rows),
+    "export": str(target)
+}))

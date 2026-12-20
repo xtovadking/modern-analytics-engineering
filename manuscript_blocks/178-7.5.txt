@@ -1,0 +1,7 @@
+airflow dags state emap_batch_pipeline "$RID"
+
+KEY=$(printf '%s' "$RID" | sha256sum | cut -c1-24)
+REPORT="reports/airflow/$KEY"
+
+cat "$REPORT/accepted.json"
+test ! -e "$REPORT/quarantine.json"

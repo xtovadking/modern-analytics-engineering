@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: emap-trino
+    metrics_path: /metrics
+    http_headers:
+      X-Trino-User:
+        values: ["emap_monitor"]
+    static_configs:
+      - targets: ["trino:8080"]

@@ -1,0 +1,18 @@
+{
+  "catalog": {
+    "name": "emap",
+    "type": "INTERNAL",
+    "properties": {
+      "default-base-location": "s3://emap-warehouse/"
+    },
+    "storageConfigInfo": {
+      "storageType": "S3",
+      "allowedLocations": ["s3://emap-warehouse/"],
+      "endpoint": "http://rustfs:9000",
+      "region": "us-east-1",
+      "pathStyleAccess": true,
+      "stsUnavailable": true,
+      "kmsUnavailable": true
+    }
+  }
+}

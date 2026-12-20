@@ -1,0 +1,2 @@
+airflow dags unpause emap_batch_pipeline
+airflow dags trigger emap_batch_pipeline

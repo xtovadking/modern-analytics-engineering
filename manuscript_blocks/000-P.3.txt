@@ -1,0 +1,15 @@
+mkdir emap && cd emap
+git init
+mkdir -p requirements datasets/{fixtures,staged} tests contracts infra
+mkdir -p ingestion benchmarks processing/lakehouse streaming/flink
+mkdir -p infra/{postgres,lakehouse,trino/catalog,kafka,flink/lib}
+mkdir -p transformations/dbt/{models/staging,models/marts,tests}
+mkdir -p orchestration/dags governance/{contracts,semantic}
+mkdir -p analytics/{ai,features,performance} operations monitoring reports
+
+python3.11 -m venv .venv
+source .venv/bin/activate
+
+python --version
+docker --version
+docker compose version

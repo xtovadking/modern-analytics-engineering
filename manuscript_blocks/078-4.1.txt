@@ -1,0 +1,6 @@
+SHOW CATALOGS;
+
+SHOW SCHEMAS FROM emap;
+
+SELECT *
+FROM emap.gold.daily_sales;

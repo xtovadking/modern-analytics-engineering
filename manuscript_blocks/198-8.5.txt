@@ -1,0 +1,53 @@
+import json
+from hashlib import sha256
+import sys
+from pathlib import Path
+from getpass import getpass
+from trino.auth import BasicAuthentication
+from trino.dbapi import connect
+from trino.exceptions import TrinoUserError
+
+root = Path(sys.argv[1])
+(root / "governance_release.json").unlink(missing_ok=True)
+
+def load(path):
+    return json.loads(Path(path).read_text())
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+contract = load("governance/contracts/daily_sales.json")
+accepted = load(root / "accepted.json")
+lineage = load(root / "lineage.json")
+
+require(accepted["status"] == "accepted", "Unapproved execution")
+require(not (root / "governance_revoked.json").exists(), "Approval revoked")
+require(not (root / "quarantine.json").exists(), "Quarantined run")
+require(
+    sha256((root / "gold.csv").read_bytes()).hexdigest()
+    == accepted["gold_sha256"] and
+    (root / "gold.csv").read_bytes()
+    == (root / "governance-current.csv").read_bytes(),
+    "Gold snapshot evidence changed"
+)
+
+results = load(root / "dbt-test/run_results.json")["results"]
+passed = {
+    r["unique_id"].split(".")[-1]
+    for r in results if r["status"] == "pass"
+}
+
+require(
+    set(contract["mandatory_tests"]) <= passed,
+    "Mandatory governance tests missing"
+)
+
+require(
+    lineage["gold_evidence"] == accepted["gold_evidence"]
+    and lineage["run_id"] == accepted["run_id"]
+    and lineage["dbt_invocation_id"]
+    == load(root / "dbt-build/manifest.json")["metadata"]["invocation_id"]
+    and bool(lineage["dbt_edges"]),
+    "Inconsistent lineage evidence"
+)

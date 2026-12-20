@@ -1,0 +1,6 @@
+dbt build --profiles-dir .
+
+dbt docs generate --profiles-dir .
+
+dbt docs serve --profiles-dir . \
+    --host 127.0.0.1 --port 8086

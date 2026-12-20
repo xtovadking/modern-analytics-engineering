@@ -1,0 +1,1 @@
+.venv/bin/python operations/validate_release.py "$REPORT"

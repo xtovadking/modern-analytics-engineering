@@ -1,0 +1,49 @@
+{
+  "catalogs": [
+    {
+      "group": "sales_reader|sales_steward",
+      "catalog": "emap",
+      "allow": "read-only"
+    }
+  ],
+  "tables": [
+    {
+      "group": "sales_reader|sales_steward",
+      "catalog": "emap",
+      "schema": "gold",
+      "table": "daily_sales_metrics|sales_metrics_v1",
+      "privileges": [
+        "SELECT"
+      ]
+    },
+    {
+      "group": "sales_steward",
+      "catalog": "emap",
+      "schema": "gold",
+      "table": "fct_sales",
+      "privileges": [
+        "SELECT"
+      ],
+      "columns": [
+        {
+          "name": "order_id",
+          "mask": "NULLIF(order_id, order_id)"
+        },
+        {
+          "name": "order_line_id",
+          "mask": "NULLIF(order_line_id, order_line_id)"
+        }
+      ]
+    },
+    {
+      "group": "sales_steward",
+      "catalog": "emap",
+      "schema": "gold",
+      "table": "dim_product",
+      "privileges": [
+        "SELECT"
+      ]
+    }
+  ],
+  "procedures": []
+}

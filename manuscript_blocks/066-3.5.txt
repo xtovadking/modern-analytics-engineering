@@ -1,0 +1,10 @@
+import os
+
+def read_postgres(spark, query, schema):
+    return spark.read.format("jdbc") \
+        .option("url", "jdbc:postgresql://postgres:5432/emap") \
+        .option("driver", "org.postgresql.Driver") \
+        .option("user", "emap_ingest") \
+        .option("password", os.environ["EMAP_INGEST_PASSWORD"]) \
+        .option("query", query) \
+        .option("customSchema", schema).load()

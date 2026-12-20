@@ -1,0 +1,13 @@
+CREATE OR REPLACE VIEW emap.gold.v_daily_sales_metrics
+SECURITY INVOKER AS
+SELECT
+    order_date,
+    COUNT(*) AS line_count,
+    COUNT_IF(order_status = 'COMPLETED')
+        AS completed_line_count,
+    COUNT(DISTINCT order_id) FILTER (
+        WHERE order_status = 'COMPLETED'
+    ) AS completed_order_count,
+    SUM(recognized_revenue) AS completed_revenue
+FROM emap.gold.v_fact_sales
+GROUP BY order_date;

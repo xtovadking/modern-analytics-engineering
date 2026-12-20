@@ -1,0 +1,3 @@
+# The cutover command refuses missing or contradictory evidence.
+.venv/bin/python operations/activate_route.py "$REPORT" \
+    operations/lakehouse_route.json

@@ -1,0 +1,42 @@
+x-flink: &flink
+  image: flink:${FLINK_VERSION}-scala_2.12-java17
+  volumes:
+    - type: bind
+      source: >-
+        ./infra/flink/lib/flink-sql-connector-kafka-3.4.0-1.20.jar
+      target: /opt/flink/lib/kafka-connector.jar
+      read_only: true
+    - ./streaming/flink:/workspace/flink:ro
+    - ./infra/flink/lib/iceberg-flink-runtime-1.20-1.12.0.jar:/opt/flink/lib/iceberg-flink-runtime-1.20-1.12.0.jar:ro
+    - ./infra/flink/lib/iceberg-aws-bundle-1.12.0.jar:/opt/flink/lib/iceberg-aws-bundle-1.12.0.jar:ro
+    - ./infra/flink/lib/hadoop-client-api-3.3.6.jar:/opt/flink/lib/hadoop-client-api-3.3.6.jar:ro
+    - ./infra/flink/lib/hadoop-client-runtime-3.3.6.jar:/opt/flink/lib/hadoop-client-runtime-3.3.6.jar:ro
+    - flink_state:/opt/flink/state
+  environment:
+    AWS_ACCESS_KEY_ID: ${LAKEHOUSE_ACCESS_KEY}
+    AWS_SECRET_ACCESS_KEY: ${LAKEHOUSE_SECRET_KEY}
+    AWS_REGION: us-east-1
+    FLINK_PROPERTIES: |
+      jobmanager.rpc.address: flink-jobmanager
+      rest.address: flink-jobmanager
+      taskmanager.numberOfTaskSlots: 2
+      parallelism.default: 2
+      execution.checkpointing.dir: file:///opt/flink/state/checkpoints
+      execution.checkpointing.savepoint-dir: file:///opt/flink/state/savepoints
+      execution.checkpointing.externalized-checkpoint-retention: RETAIN_ON_CANCELLATION
+
+services:
+  flink-jobmanager:
+    <<: *flink
+    command: jobmanager
+    ports:
+      - "127.0.0.1:8081:8081"
+
+  flink-taskmanager:
+    <<: *flink
+    command: taskmanager
+    depends_on:
+      - flink-jobmanager
+
+volumes:
+  flink_state:

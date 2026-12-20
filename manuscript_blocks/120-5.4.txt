@@ -1,0 +1,29 @@
+CREATE FUNCTION source.set_order_status(
+    p_order BIGINT,
+    p_status TEXT,
+    p_event_id TEXT
+) RETURNS VOID
+LANGUAGE SQL AS $$
+    WITH changed AS (
+        UPDATE source.orders
+        SET order_status = p_status
+        WHERE order_id = p_order
+          AND order_status IS DISTINCT FROM p_status
+        RETURNING order_id, order_status
+    )
+    INSERT INTO source.order_outbox
+    SELECT
+        p_event_id,
+        'orders',
+        order_id::TEXT,
+        'order.' || LOWER(order_status),
+        jsonb_build_object(
+            'event_id', p_event_id,
+            'schema_version', 1,
+            'event_type', 'order.' || LOWER(order_status),
+            'event_time', CURRENT_TIMESTAMP,
+            'order_id', order_id,
+            'order_status', order_status
+        )
+    FROM changed;
+$$;

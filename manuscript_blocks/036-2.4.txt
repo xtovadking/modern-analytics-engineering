@@ -1,0 +1,1 @@
+run_spark /workspace/processing/lakehouse/evolve_tables.py

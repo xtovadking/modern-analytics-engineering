@@ -1,0 +1,6 @@
+source versions.env
+
+docker pull "$POSTGRES_IMAGE"
+docker run --rm "$POSTGRES_IMAGE" psql --version
+docker pull "$SPARK_IMAGE"
+docker run --rm --entrypoint java "$SPARK_IMAGE" -version

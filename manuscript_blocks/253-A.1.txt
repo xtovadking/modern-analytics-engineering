@@ -1,0 +1,4 @@
+set -a
+source versions.env
+source .env
+set +a

@@ -1,0 +1,4 @@
+SELECT window_start, window_end, COUNT(*) AS records
+FROM emap.gold.order_event_windows
+GROUP BY window_start, window_end
+HAVING COUNT(*) > 1;

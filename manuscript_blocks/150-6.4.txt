@@ -1,0 +1,8 @@
+python streaming/flink/render_iceberg_job.py |
+dc exec -T flink-jobmanager sh -c '
+  umask 077
+  f=$(mktemp)
+  trap "rm -f $f" EXIT
+  cat > "$f"
+  /opt/flink/bin/sql-client.sh -f "$f"
+'

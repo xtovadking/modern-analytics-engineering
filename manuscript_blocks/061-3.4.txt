@@ -1,0 +1,21 @@
+from statistics import median
+from time import perf_counter
+from pyspark.sql import functions as F
+from session import create_session
+
+spark = create_session("emap-performance-lab")
+
+spark.conf.set("spark.sql.shuffle.partitions", "16")
+spark.conf.set("spark.sql.autoBroadcastJoinThreshold", "-1")
+
+facts = spark.range(300_000, numPartitions=8).selectExpr(
+    "id AS sample_id",
+    """CASE WHEN id % 10 != 9 THEN 1001
+            WHEN id % 20 = 9 THEN 1002
+            ELSE 1003 END AS product_id"""
+).cache()
+
+products = spark.table("emap.bronze.products").cache()
+
+facts.count()
+products.count()

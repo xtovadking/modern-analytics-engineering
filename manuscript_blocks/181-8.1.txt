@@ -1,0 +1,30 @@
+{
+  "product": "daily_sales",
+  "version": "1.0.0",
+  "domain": "sales",
+  "owner": "sales_analytics",
+  "dataset": "emap.gold.daily_sales_metrics",
+  "classification": "internal",
+  "grain": "one row per order_date",
+  "primary_key": [
+    "order_date"
+  ],
+  "required_columns": {
+    "order_date": "date",
+    "line_count": "bigint",
+    "completed_line_count": "bigint",
+    "completed_order_count": "bigint",
+    "completed_revenue": "decimal"
+  },
+  "revenue_definition": "Completed order lines only",
+  "freshness_target_minutes": 60,
+  "authorized_groups": [
+    "sales_reader",
+    "sales_steward"
+  ],
+  "mandatory_tests": [
+    "reconcile_daily_sales",
+    "product_history_integrity",
+    "fixture_gold_contract"
+  ]
+}

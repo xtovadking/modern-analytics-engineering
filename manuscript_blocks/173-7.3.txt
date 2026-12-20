@@ -1,0 +1,7 @@
+stages += [
+    "reconcile_cdc",
+    "publish_cdc_state",
+    "dbt_build",
+    "maintain_gold",
+    "verify_analytics"
+]

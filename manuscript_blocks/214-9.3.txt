@@ -1,0 +1,2 @@
+dc exec -T trino trino --user emap_orchestration \
+    --execute "$(cat analytics/features/product_features_v1.sql)"

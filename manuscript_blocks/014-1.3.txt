@@ -1,0 +1,1 @@
+python ingestion/load_baseline.py --reset-fixture

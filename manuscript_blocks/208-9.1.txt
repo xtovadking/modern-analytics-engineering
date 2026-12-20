@@ -1,0 +1,6 @@
+{
+  "connect_args": {
+    "http_scheme": "https",
+    "verify": "/absolute/path/to/emap/infra/trino/secure/server.crt"
+  }
+}

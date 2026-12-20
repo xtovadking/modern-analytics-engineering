@@ -1,0 +1,1 @@
+make baseline-assessment RESET_FIXTURE=1

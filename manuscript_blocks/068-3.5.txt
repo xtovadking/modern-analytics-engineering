@@ -1,0 +1,5 @@
+reference = orders.select(*fixture.columns)
+
+if (reference.exceptAll(fixture).count() or
+        fixture.exceptAll(reference).count()):
+    raise ValueError("Source reconciliation failed")

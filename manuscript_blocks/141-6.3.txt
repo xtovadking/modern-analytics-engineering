@@ -1,0 +1,17 @@
+CREATE TEMPORARY VIEW unique_order_events AS
+SELECT window_start, window_end, event_id, event_type
+FROM (
+    SELECT *,
+        ROW_NUMBER() OVER (
+            PARTITION BY window_start, window_end, event_id
+            ORDER BY event_ts ASC
+        ) AS row_num
+    FROM TABLE(
+        TUMBLE(
+            TABLE on_time_events,
+            DESCRIPTOR(event_ts),
+            INTERVAL '1' MINUTE
+        )
+    )
+)
+WHERE row_num = 1;

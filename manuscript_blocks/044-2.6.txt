@@ -1,0 +1,5 @@
+dc ps
+
+dc logs --tail=80 polaris rustfs postgres
+
+curl -fsS http://127.0.0.1:8182/q/health

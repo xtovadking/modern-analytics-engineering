@@ -1,0 +1,18 @@
+set -e -o pipefail
+mkdir -p reports
+
+dc up -d --force-recreate --wait rustfs polaris
+
+run_spark /workspace/processing/lakehouse/validate_lakehouse.py \
+  --initialize |
+  sed -n 's/^EMAP_ACCEPTANCE=//p' > reports/lakehouse_before.json
+
+dc up -d --force-recreate --wait rustfs polaris
+
+run_spark /workspace/processing/lakehouse/validate_lakehouse.py |
+  sed -n 's/^EMAP_ACCEPTANCE=//p' > reports/lakehouse_after.json
+
+test -s reports/lakehouse_before.json
+test -s reports/lakehouse_after.json
+
+diff reports/lakehouse_before.json reports/lakehouse_after.json

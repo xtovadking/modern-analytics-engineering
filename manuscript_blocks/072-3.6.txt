@@ -1,0 +1,4 @@
+SELECT product_id, COUNT(*) AS records
+FROM emap.bronze.order_lines
+GROUP BY product_id
+ORDER BY records DESC;

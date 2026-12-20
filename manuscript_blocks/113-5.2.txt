@@ -1,0 +1,2 @@
+python streaming/order_producer.py
+python streaming/order_consumer.py

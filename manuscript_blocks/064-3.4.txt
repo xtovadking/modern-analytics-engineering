@@ -1,0 +1,8 @@
+SELECT
+    COUNT(*) AS total_rows,
+    COUNT(DISTINCT order_line_id) AS unique_order_lines,
+    SUM(
+        CASE WHEN order_status = 'COMPLETED'
+             THEN line_amount ELSE 0 END
+    ) AS completed_revenue
+FROM emap.silver.order_lines;

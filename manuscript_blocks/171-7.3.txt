@@ -1,0 +1,27 @@
+reconcile_cdc)
+    "$EMAP_ROOT/.venv/bin/python" \
+        streaming/reconcile_cdc.py \
+        > "$EMAP_RUN_DIR/cdc.json"
+    ;;
+publish_cdc_state)
+    dc run --rm spark --master 'local[2]' \
+        --conf spark.jars.ivy=/tmp/ivy \
+        --packages "$packages" \
+        /workspace/processing/lakehouse/publish_cdc_state.py \
+        > "$EMAP_RUN_DIR/cdc_publish.txt"
+    ;;
+dbt_build)
+    dbt_run build --target-path "$EMAP_RUN_DIR/dbt-build"
+    ;;
+maintain_gold)
+    dc exec -T trino trino --user emap_orchestration \
+        --execute "ALTER TABLE emap.gold.fct_sales EXECUTE optimize"
+    ;;
+verify_analytics)
+    dbt_run test --target-path "$EMAP_RUN_DIR/dbt-test"
+
+    dc exec -T trino trino --user emap_orchestration \
+        --output-format CSV_HEADER \
+        --execute "$(cat transformations/dbt/analytics_acceptance.sql)" \
+        > "$EMAP_RUN_DIR/gold.csv"
+    ;;

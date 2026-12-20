@@ -1,0 +1,9 @@
+SELECT MAX(change_id) AS committed_checkpoint
+FROM emap.silver.dim_products;
+
+SELECT *
+FROM emap.bronze.product_changes
+WHERE change_id > (
+    SELECT COALESCE(MAX(change_id), 0)
+    FROM emap.silver.dim_products
+);

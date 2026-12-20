@@ -1,0 +1,25 @@
+API=http://127.0.0.1:8181/api/management/v1
+
+api() {
+    curl -fsS -X "$1" "$API/$2" \
+        -H "Authorization: Bearer $POLARIS_TOKEN" \
+        -H "Polaris-Realm: EMAP" \
+        -H "Content-Type: application/json" -d "$3"
+}
+
+api POST principals '{"principal":{"name":"emap_writer"}}' |
+python -c '
+import json, sys, shlex
+c = json.load(sys.stdin)["credentials"]
+print("POLARIS_WRITER_ID=" + shlex.quote(c["clientId"]))
+print("POLARIS_WRITER_SECRET=" + shlex.quote(c["clientSecret"]))
+' >> .env
+
+api POST principal-roles '{"principalRole":{"name":"writer"}}'
+api POST catalogs/emap/catalog-roles '{"catalogRole":{"name":"content_writer"}}'
+api PUT principals/emap_writer/principal-roles \
+    '{"principalRole":{"name":"writer"}}'
+api PUT principal-roles/writer/catalog-roles/emap \
+    '{"catalogRole":{"name":"content_writer"}}'
+api PUT catalogs/emap/catalog-roles/content_writer/grants \
+    '{"grant":{"type":"catalog","privilege":"CATALOG_MANAGE_CONTENT"}}'

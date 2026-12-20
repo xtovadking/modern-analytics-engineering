@@ -1,0 +1,5 @@
+dc_all exec postgres psql -U emap -d emap
+SELECT COUNT(*) AS completed_lines,
+       SUM(quantity * unit_price) AS completed_revenue
+FROM warehouse.fact_order_lines
+WHERE order_status = 'COMPLETED';

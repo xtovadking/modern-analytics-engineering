@@ -1,0 +1,4 @@
+SELECT window_start, event_count,
+       completed_events, cancelled_events
+FROM emap.gold.order_event_windows_validation
+ORDER BY window_start;

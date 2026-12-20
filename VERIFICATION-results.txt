@@ -1,0 +1,397 @@
+
+$ python --version
+Python 3.12.16
+[exit=0]
+
+$ java -version
+openjdk version "21.0.13.1" 2026-11-17
+OpenJDK Runtime Environment (build 21.0.13.1+2-1-deb13u1-Debian)
+OpenJDK 64-Bit Server VM (build 21.0.13.1+2-1-deb13u1-Debian, mixed mode, sharing)
+[exit=0]
+
+$ python -m compileall -q ingestion processing streaming orchestration governance analytics monitoring operations tests
+[exit=0]
+
+$ python operations/static_review.py
+{
+  "named YAML files parsed": 16,
+  "named Python source compiled": 38,
+  "named shell scripts parsed": 5,
+  "named JSON files parsed": 14,
+  "archived shell blocks parsed": 63,
+  "archived Python-start snippets parsed": 36,
+  "archived JSON blocks decoded": 9,
+  "archived blocks indexed": 269,
+  "dbt refs resolved": 7,
+  "dbt sources resolved": 3
+}
+Static verification passed; no claim of SQL engine compilation or live integration.
+[exit=0]
+
+$ python tests/test_release_regressions.py
+test_bad_revenue (__main__.Gates.test_bad_revenue) ... ok
+test_bad_snapshot (__main__.Gates.test_bad_snapshot) ... ok
+test_empty_migration_rejected (__main__.Gates.test_empty_migration_rejected) ... ok
+test_good_delivery (__main__.Gates.test_good_delivery) ... ok
+test_good_gold (__main__.Gates.test_good_gold) ... ok
+test_invalid_release_governance (__main__.Gates.test_invalid_release_governance) ... ok
+test_missing_cdc_materialization (__main__.Gates.test_missing_cdc_materialization) ... ok
+test_missing_columns (__main__.Gates.test_missing_columns) ... ok
+test_missing_snapshot (__main__.Gates.test_missing_snapshot) ... ok
+test_modified_gold_delivery_rejected (__main__.Gates.test_modified_gold_delivery_rejected) ... ok
+test_modified_gold_rejected_even_if_recovery_agrees (__main__.Gates.test_modified_gold_rejected_even_if_recovery_agrees) ... ok
+test_modified_recovery_artifact_rejected (__main__.Gates.test_modified_recovery_artifact_rejected) ... ok
+test_positive_simulated_release (__main__.Gates.test_positive_simulated_release) ... ok
+test_quarantine (__main__.Gates.test_quarantine) ... ok
+test_stale_gold (__main__.Gates.test_stale_gold) ... ok
+test_stale_recovery_artifact_rejected (__main__.Gates.test_stale_recovery_artifact_rejected) ... ok
+test_stream_good_bad (__main__.Gates.test_stream_good_bad) ... ok
+test_unverified_recovery_rejected (__main__.Gates.test_unverified_recovery_rejected) ... ok
+test_wrong_ai_run (__main__.Gates.test_wrong_ai_run) ... ok
+test_wrong_cdc_materialization (__main__.Gates.test_wrong_cdc_materialization) ... ok
+test_wrong_dates_and_extra_rows (__main__.Gates.test_wrong_dates_and_extra_rows) ... ok
+test_wrong_features (__main__.Gates.test_wrong_features) ... ok
+test_wrong_late_event_type (__main__.Gates.test_wrong_late_event_type) ... ok
+test_wrong_late_timestamp (__main__.Gates.test_wrong_late_timestamp) ... ok
+
+----------------------------------------------------------------------
+Ran 24 tests in 1.538s
+
+OK
+[exit=0]
+
+$ python tests/test_consumer_recovery.py
+test_conflicting_payload_rejected (__main__.Recovery.test_conflicting_payload_rejected) ... ok
+test_inconsistent_status_never_commits (__main__.Recovery.test_inconsistent_status_never_commits) ... ok
+test_invalid_schema_never_commits (__main__.Recovery.test_invalid_schema_never_commits) ... ok
+test_replay_after_commit_failure (__main__.Recovery.test_replay_after_commit_failure) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.006s
+
+OK
+[exit=0]
+
+$ python -c import runpy; runpy.run_path('tests/test_sales_contract.py')['test_sales_contract'](); print('fixture contract passed')
+fixture contract passed
+[exit=0]
+
+$ env POLARIS_WRITER_ID=TEST_ONLY POLARIS_WRITER_SECRET=TEST_ONLY FLINK_RESTORE_PATH=file:///tmp/fixture python streaming/flink/render_validation_job.py
+SET 'execution.state-recovery.path' = 'file:///tmp/fixture';
+SET 'table.local-time-zone' = 'UTC';
+SET 'table.exec.source.idle-timeout' = '15 s';
+
+CREATE TABLE order_events (
+    event_id STRING,
+    schema_version INT,
+    event_type STRING,
+    event_time STRING,
+    order_id BIGINT,
+    order_status STRING,
+    event_ts AS CASE
+        WHEN event_time LIKE '%Z'
+          OR event_time LIKE '%+00:00'
+        THEN CAST(
+            REPLACE(
+                SUBSTRING(REGEXP_REPLACE(
+                    event_time, '(Z|[+]00:00)$', ''
+                ), 1, 23),
+                'T', ' '
+            ) AS TIMESTAMP(3)
+        )
+    END,
+    WATERMARK FOR event_ts AS
+        event_ts - INTERVAL '10' SECOND
+) WITH (
+    'connector' = 'kafka',
+    'topic' = 'emap.events.orders.validation.v1',
+    'properties.bootstrap.servers' = 'kafka:29092',
+    'properties.group.id' = 'emap-flink-validation-v1',
+    'scan.startup.mode' = 'earliest-offset',
+    'format' = 'json',
+    'json.fail-on-missing-field' = 'true'
+);
+
+CREATE TEMPORARY VIEW on_time_events AS
+SELECT *
+FROM order_events
+WHERE schema_version = 1
+  AND event_id IS NOT NULL
+  AND event_ts IS NOT NULL
+  AND (
+      CURRENT_WATERMARK(event_ts) IS NULL
+      OR event_ts > CURRENT_WATERMARK(event_ts)
+  );
+
+CREATE TEMPORARY VIEW late_order_events AS
+SELECT event_id, event_type, event_ts
+FROM order_events
+WHERE schema_version = 1
+  AND event_ts <= CURRENT_WATERMARK(event_ts);
+
+CREATE TEMPORARY VIEW unique_order_events AS
+SELECT window_start, window_end, event_id, event_type
+FROM (
+    SELECT *,
+        ROW_NUMBER() OVER (
+            PARTITION BY window_start, window_end, event_id
+            ORDER BY event_ts ASC
+        ) AS row_num
+    FROM TABLE(
+        TUMBLE(
+            TABLE on_time_events,
+            DESCRIPTOR(event_ts),
+            INTERVAL '1' MINUTE
+        )
+    )
+)
+WHERE row_num = 1;
+
+CREATE TEMPORARY VIEW order_window_metrics AS
+SELECT
+    window_start,
+    window_end,
+    COUNT(*) AS event_count,
+    COUNT(CASE WHEN event_type = 'order.completed'
+          THEN 1 END) AS completed_events,
+    COUNT(CASE WHEN event_type = 'order.cancelled'
+          THEN 1 END) AS cancelled_events
+FROM unique_order_events
+GROUP BY window_start, window_end;
+
+SET 'execution.checkpointing.interval' = '10 s';
+SET 'execution.checkpointing.mode' = 'EXACTLY_ONCE';
+
+CREATE CATALOG emap WITH (
+    'type' = 'iceberg',
+    'catalog-type' = 'rest',
+    'uri' = 'http://polaris:8181/api/catalog',
+    'warehouse' = 'emap',
+    'rest.auth.type' = 'oauth2',
+    'credential' = 'TEST_ONLY:TEST_ONLY',
+    'oauth2-server-uri' =
+        'http://polaris:8181/api/catalog/v1/oauth/tokens',
+    'scope' = 'PRINCIPAL_ROLE:ALL',
+    'header.Polaris-Realm' = 'EMAP',
+    'io-impl' = 'org.apache.iceberg.aws.s3.S3FileIO',
+    's3.endpoint' = 'http://rustfs:9000',
+    's3.path-style-access' = 'true',
+    'client.region' = 'us-east-1'
+);
+
+CREATE TABLE IF NOT EXISTS emap.gold.order_event_windows_validation (
+    window_start TIMESTAMP(3),
+    window_end TIMESTAMP(3),
+    event_count BIGINT,
+    completed_events BIGINT,
+    cancelled_events BIGINT,
+    PRIMARY KEY (window_start, window_end) NOT ENFORCED
+) WITH (
+    'format-version' = '2',
+    'write.upsert.enabled' = 'true'
+);
+
+
+CREATE TEMPORARY TABLE validation_late (
+    event_id STRING,
+    event_type STRING,
+    event_ts TIMESTAMP(3)
+) WITH (
+    'connector' = 'kafka',
+    'topic' = 'emap.events.orders.validation.late.v1',
+    'properties.bootstrap.servers' = 'kafka:29092',
+    'format' = 'json'
+);
+
+EXECUTE STATEMENT SET
+BEGIN
+    INSERT INTO emap.gold.order_event_windows_validation
+    SELECT * FROM order_window_metrics;
+
+    INSERT INTO validation_late
+    SELECT * FROM late_order_events;
+END;
+
+[exit=0]
+
+$ env POLARIS_WRITER_ID=TEST_ONLY POLARIS_WRITER_SECRET=TEST_ONLY python streaming/flink/render_iceberg_job.py
+SET 'table.local-time-zone' = 'UTC';
+SET 'table.exec.source.idle-timeout' = '15 s';
+
+CREATE TABLE order_events (
+    event_id STRING,
+    schema_version INT,
+    event_type STRING,
+    event_time STRING,
+    order_id BIGINT,
+    order_status STRING,
+    event_ts AS CASE
+        WHEN event_time LIKE '%Z'
+          OR event_time LIKE '%+00:00'
+        THEN CAST(
+            REPLACE(
+                SUBSTRING(REGEXP_REPLACE(
+                    event_time, '(Z|[+]00:00)$', ''
+                ), 1, 23),
+                'T', ' '
+            ) AS TIMESTAMP(3)
+        )
+    END,
+    WATERMARK FOR event_ts AS
+        event_ts - INTERVAL '10' SECOND
+) WITH (
+    'connector' = 'kafka',
+    'topic' = 'emap.events.orders.v1',
+    'properties.bootstrap.servers' = 'kafka:29092',
+    'properties.group.id' = 'emap-flink-iceberg-v1',
+    'scan.startup.mode' = 'earliest-offset',
+    'format' = 'json',
+    'json.fail-on-missing-field' = 'true'
+);
+
+CREATE TEMPORARY VIEW on_time_events AS
+SELECT *
+FROM order_events
+WHERE schema_version = 1
+  AND event_id IS NOT NULL
+  AND event_ts IS NOT NULL
+  AND (
+      CURRENT_WATERMARK(event_ts) IS NULL
+      OR event_ts > CURRENT_WATERMARK(event_ts)
+  );
+
+CREATE TEMPORARY VIEW late_order_events AS
+SELECT event_id, event_type, event_ts
+FROM order_events
+WHERE schema_version = 1
+  AND event_ts <= CURRENT_WATERMARK(event_ts);
+
+CREATE TEMPORARY VIEW unique_order_events AS
+SELECT window_start, window_end, event_id, event_type
+FROM (
+    SELECT *,
+        ROW_NUMBER() OVER (
+            PARTITION BY window_start, window_end, event_id
+            ORDER BY event_ts ASC
+        ) AS row_num
+    FROM TABLE(
+        TUMBLE(
+            TABLE on_time_events,
+            DESCRIPTOR(event_ts),
+            INTERVAL '1' MINUTE
+        )
+    )
+)
+WHERE row_num = 1;
+
+CREATE TEMPORARY VIEW order_window_metrics AS
+SELECT
+    window_start,
+    window_end,
+    COUNT(*) AS event_count,
+    COUNT(CASE WHEN event_type = 'order.completed'
+          THEN 1 END) AS completed_events,
+    COUNT(CASE WHEN event_type = 'order.cancelled'
+          THEN 1 END) AS cancelled_events
+FROM unique_order_events
+GROUP BY window_start, window_end;
+
+SET 'execution.checkpointing.interval' = '10 s';
+SET 'execution.checkpointing.mode' = 'EXACTLY_ONCE';
+
+CREATE CATALOG emap WITH (
+    'type' = 'iceberg',
+    'catalog-type' = 'rest',
+    'uri' = 'http://polaris:8181/api/catalog',
+    'warehouse' = 'emap',
+    'rest.auth.type' = 'oauth2',
+    'credential' = 'TEST_ONLY:TEST_ONLY',
+    'oauth2-server-uri' =
+        'http://polaris:8181/api/catalog/v1/oauth/tokens',
+    'scope' = 'PRINCIPAL_ROLE:ALL',
+    'header.Polaris-Realm' = 'EMAP',
+    'io-impl' = 'org.apache.iceberg.aws.s3.S3FileIO',
+    's3.endpoint' = 'http://rustfs:9000',
+    's3.path-style-access' = 'true',
+    'client.region' = 'us-east-1'
+);
+
+CREATE TABLE IF NOT EXISTS emap.gold.order_event_windows (
+    window_start TIMESTAMP(3),
+    window_end TIMESTAMP(3),
+    event_count BIGINT,
+    completed_events BIGINT,
+    cancelled_events BIGINT,
+    PRIMARY KEY (window_start, window_end) NOT ENFORCED
+) WITH (
+    'format-version' = '2',
+    'write.upsert.enabled' = 'true'
+);
+
+INSERT INTO emap.gold.order_event_windows
+SELECT * FROM order_window_metrics;
+
+[exit=0]
+
+$ bash -n operations/dc_all.sh
+[exit=0]
+
+$ bash -n governance/provision_reader.sh
+[exit=0]
+
+$ python -m pytest -q tests/test_baseline_integration.py
+/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python: No module named pytest
+[exit=1]
+
+$ docker version
+/tmp/final_check_runner.sh: line 6: docker: command not found
+[exit=127]
+
+$ docker compose version
+/tmp/final_check_runner.sh: line 6: docker: command not found
+[exit=127]
+
+$ python3.11 --version
+/tmp/final_check_runner.sh: line 6: python3.11: command not found
+[exit=127]
+
+$ psql --version
+/tmp/final_check_runner.sh: line 6: psql: command not found
+[exit=127]
+
+$ dbt --version
+/tmp/final_check_runner.sh: line 6: dbt: command not found
+[exit=127]
+
+$ airflow version
+/tmp/final_check_runner.sh: line 6: airflow: command not found
+[exit=127]
+
+$ helm version
+/tmp/final_check_runner.sh: line 6: helm: command not found
+[exit=127]
+
+$ kubectl version --client
+/tmp/final_check_runner.sh: line 6: kubectl: command not found
+[exit=127]
+
+$ bash operations/preflight.sh
+Missing: python3.11
+[exit=1]
+
+$ make -n -f Makefile baseline-assessment RESET_FIXTURE=1 (temporary fixture environment)
+test "1" = "1"
+mkdir -p reports
+docker compose up -d --wait --wait-timeout 60 postgres
+.venv/bin/python ingestion/load_baseline.py --reset-fixture
+.venv/bin/python -m pytest tests/test_sales_contract.py \
+	tests/test_baseline_integration.py -q \
+	--junitxml=reports/baseline_acceptance.xml
+docker compose exec -T postgres \
+	psql -U emap -d emap -v ON_ERROR_STOP=1 \
+	< benchmarks/warehouse_baseline.sql \
+	> reports/warehouse_baseline.txt
+[exit=0]
+
+$ render_docx.py final_review/Modern Analytics Engineering - Final Technical Review.docx --output_dir final_render6 --emit_pdf
+[exit=0] 165 rendered pages; 85 TOC entries verified against body headings; 165 footer page numbers confirmed; zero near-empty body pages; zero out-of-page text bounds; 70 locked section titles match; all 30 table headers repeat; 10 diagram assets; 269 archived code blocks exact-match.

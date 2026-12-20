@@ -1,0 +1,2 @@
+timeout 30s .venv-dbt/bin/python monitoring/probe_analytics.py \
+    >> reports/analytics_probes.jsonl

@@ -1,0 +1,26 @@
+from decimal import Decimal
+from session import create_session
+
+spark = create_session("EMAP-Iceberg-Evolution")
+table = "emap.lab.order_lines"
+
+snapshot_id = spark.sql(f"""
+    SELECT snapshot_id
+    FROM {table}.refs
+    WHERE name = 'main'
+""").first()[0]
+
+spark.sql(f"""
+    ALTER TABLE {table}
+    ADD COLUMNS (source_system STRING)
+""")
+
+spark.sql(f"""
+    ALTER TABLE {table}
+    ALTER COLUMN unit_price TYPE DECIMAL(14,2)
+""")
+
+spark.sql(f"""
+    ALTER TABLE {table}
+    ADD PARTITION FIELD bucket(8, product_id) AS product_bucket
+""")

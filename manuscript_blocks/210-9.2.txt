@@ -1,0 +1,2 @@
+dc exec -T trino trino --user emap_orchestration \
+    --execute "$(cat governance/semantic/sales_metrics_v1.sql)"

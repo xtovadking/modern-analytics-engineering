@@ -1,0 +1,4 @@
+curl -fsS -X PUT \
+  -H "Content-Type: application/json" \
+  --data @infra/kafka/emap-outbox.json \
+  http://127.0.0.1:8083/connectors/emap-outbox/config

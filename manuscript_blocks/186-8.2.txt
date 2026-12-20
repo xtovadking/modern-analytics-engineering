@@ -1,0 +1,19 @@
+services:
+  trino-secure:
+    image: trinodb/trino:${TRINO_VERSION}
+    ports:
+      - "127.0.0.1:8443:8443"
+    environment:
+      TRINO_INTERNAL_SECRET: ${TRINO_INTERNAL_SECRET}
+      POLARIS_CREDENTIAL: "${POLARIS_READER_ID}:${POLARIS_READER_SECRET}"
+      LAKEHOUSE_ACCESS_KEY: ${LAKEHOUSE_READER_ACCESS_KEY}
+      LAKEHOUSE_SECRET_KEY: ${LAKEHOUSE_READER_SECRET_KEY}
+    volumes:
+      - ./infra/trino/secure:/etc/trino:ro
+# Persist once, with mode 0600; do not regenerate on restart.
+umask 077
+if ! grep -q '^TRINO_INTERNAL_SECRET=' .env; then
+    printf 'TRINO_INTERNAL_SECRET=%s\n' "$(openssl rand -hex 32)" >> .env
+fi
+set -a; source .env; set +a
+dc -f compose.security.yaml up -d trino-secure

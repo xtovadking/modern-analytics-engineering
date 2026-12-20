@@ -1,0 +1,13 @@
+umask 077
+
+BACKUP="backups/$(date -u +%Y%m%dT%H%M%SZ)"
+RESTORE_DB="emap_restore_$(date -u +%Y%m%d%H%M%S)"
+
+mkdir -p "$BACKUP"
+
+dc exec -T postgres pg_dump -U emap -d emap -Fc \
+    > "$BACKUP/emap.dump" &&
+dc exec postgres createdb -U emap "$RESTORE_DB" &&
+dc exec -T postgres pg_restore -U emap \
+    --no-owner --no-privileges --exit-on-error \
+    -d "$RESTORE_DB" < "$BACKUP/emap.dump"

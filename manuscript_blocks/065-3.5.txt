@@ -1,0 +1,5 @@
+GRANT SELECT ON source.orders TO emap_ingest;
+
+GRANT USAGE ON SCHEMA warehouse TO emap_ingest;
+
+GRANT SELECT ON warehouse.fact_order_lines TO emap_ingest;

@@ -1,0 +1,7 @@
+SELECT name, snapshot_id
+FROM emap.gold."daily_sales_metrics$refs"
+WHERE name = 'main';
+
+SELECT snapshot_id, committed_at
+FROM emap.gold."daily_sales_metrics$snapshots"
+ORDER BY committed_at DESC;

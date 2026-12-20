@@ -1,0 +1,9 @@
+python -m http.server 8765 --bind 127.0.0.1 \
+  --directory datasets/fixtures
+mkdir -p datasets/staged
+
+curl --fail --silent --show-error --max-time 10 \
+  http://127.0.0.1:8765/products.json \
+  -o datasets/staged/products.json.tmp &&
+mv datasets/staged/products.json.tmp \
+   datasets/staged/products.json

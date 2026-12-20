@@ -1,0 +1,9 @@
+dc_all ps
+
+dc_all logs --tail=100 trino polaris rustfs
+
+curl -fsS http://127.0.0.1:8083/connectors/emap-postgres/status
+
+dc_all exec flink-jobmanager /opt/flink/bin/flink list
+
+airflow tasks states-for-dag-run emap_batch_pipeline "$RID"

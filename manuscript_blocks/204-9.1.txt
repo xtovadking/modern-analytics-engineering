@@ -1,0 +1,6 @@
+python3.11 -m venv .venv-superset
+source .venv-superset/bin/activate
+
+pip install "apache-superset[postgres,trino]==6.1.0"
+
+pip freeze > requirements/superset.lock

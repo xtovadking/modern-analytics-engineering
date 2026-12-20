@@ -1,0 +1,9 @@
+mkdir -p infra/flink/lib streaming/flink
+
+artifact="flink-sql-connector-kafka-3.4.0-1.20"
+
+base="https://repo.maven.apache.org/maven2/org/apache/flink"
+path="flink-sql-connector-kafka/3.4.0-1.20"
+curl -fL \
+  "$base/$path/${artifact}.jar" \
+  -o "infra/flink/lib/${artifact}.jar"

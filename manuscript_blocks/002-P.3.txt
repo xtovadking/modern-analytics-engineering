@@ -1,0 +1,3 @@
+python -m pip install -r requirements/dev.txt
+python -m pip check
+python -m pip freeze > requirements/dev.lock

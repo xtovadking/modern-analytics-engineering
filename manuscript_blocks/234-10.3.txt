@@ -1,0 +1,14 @@
+trino_lab() {
+    dc exec -T trino trino --user emap_orchestration \
+        --execute "$1"
+}
+
+trino_lab "$(cat analytics/performance/lakehouse_benchmark.sql)"
+
+for batch in {0..9}; do
+    trino_lab "INSERT INTO emap.lab.performance_sales
+        SELECT $batch * 1000 + n,
+               DATE_ADD('day', MOD(n, 10), DATE '2026-01-01'),
+               DECIMAL '10.00'
+        FROM UNNEST(SEQUENCE(1, 1000)) AS t(n)" || exit 1
+done

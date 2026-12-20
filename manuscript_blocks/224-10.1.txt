@@ -1,0 +1,12 @@
+dc -f compose.security.yaml config --quiet
+
+.venv/bin/python -m pytest -q tests/test_sales_contract.py
+
+helm repo add trino https://trinodb.github.io/charts/
+helm repo update
+
+helm template emap-query trino/trino \
+    --version 1.45.0 \
+    --namespace emap-lab \
+    -f infra/kubernetes/trino-values.yaml \
+    > reports/trino-rendered.yaml

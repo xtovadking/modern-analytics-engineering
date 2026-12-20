@@ -1,0 +1,7 @@
+EXPLAIN ANALYZE
+SELECT
+    category,
+    SUM(recognized_revenue) AS revenue
+FROM emap.gold.fct_sales
+WHERE order_date = DATE '2026-01-01'
+GROUP BY category;

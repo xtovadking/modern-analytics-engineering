@@ -1,0 +1,6 @@
+mkdir -p reports
+
+docker compose exec -T postgres \
+    psql -U emap -d emap -v ON_ERROR_STOP=1 \
+    < benchmarks/warehouse_baseline.sql \
+    > reports/warehouse_baseline.txt

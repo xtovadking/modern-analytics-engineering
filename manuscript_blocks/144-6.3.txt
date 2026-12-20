@@ -1,0 +1,3 @@
+dc exec flink-jobmanager /opt/flink/bin/sql-client.sh \
+  -i /workspace/flink/order_windows.sql \
+  -f /workspace/flink/window_preview.sql

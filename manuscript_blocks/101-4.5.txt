@@ -1,0 +1,17 @@
+set -e -o pipefail
+source .venv-dbt/bin/activate
+
+project="transformations/dbt"
+run_dir="reports/analytics-$(date -u +%Y%m%dT%H%M%SZ)"
+
+mkdir -p "$run_dir"
+
+dbt build --project-dir "$project" \
+  --profiles-dir "$project" | tee "$run_dir/build.log"
+
+cp "$project"/target/{manifest.json,run_results.json} "$run_dir/"
+
+dbt docs generate --project-dir "$project" \
+  --profiles-dir "$project"
+
+cp "$project/target/catalog.json" "$run_dir/"

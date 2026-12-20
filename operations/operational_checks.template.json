@@ -1,0 +1,29 @@
+{
+  "run_id": "REPLACE_WITH_ACTUAL_RUN_ID",
+  "checks": {
+    "checkpoint_restore": {
+      "status": "unverified",
+      "artifacts": []
+    },
+    "lakehouse_restore": {
+      "status": "unverified",
+      "artifacts": []
+    },
+    "authorization": {
+      "status": "unverified",
+      "artifacts": []
+    },
+    "freshness": {
+      "status": "unverified",
+      "artifacts": []
+    },
+    "dashboard": {
+      "status": "unverified",
+      "artifacts": []
+    },
+    "performance": {
+      "status": "unverified",
+      "artifacts": []
+    }
+  }
+}

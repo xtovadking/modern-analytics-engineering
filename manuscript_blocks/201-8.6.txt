@@ -1,0 +1,8 @@
+openssl s_client \
+    -connect localhost:8443 \
+    -servername localhost \
+    -verify_hostname localhost \
+    -verify_return_error \
+    -CAfile infra/trino/secure/server.crt </dev/null
+
+dc -f compose.security.yaml logs --tail=100 trino-secure

@@ -1,0 +1,11 @@
+.env
+.venv*/
+__pycache__/
+.pytest_cache/
+state/
+reports/
+backups/
+infra/trino/secure/
+infra/flink/lib/*.jar
+target/
+logs/

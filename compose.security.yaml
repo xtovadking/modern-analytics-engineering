@@ -1,0 +1,12 @@
+services:
+  trino-secure:
+    image: trinodb/trino:${TRINO_VERSION}
+    ports:
+      - "127.0.0.1:8443:8443"
+    environment:
+      TRINO_INTERNAL_SECRET: ${TRINO_INTERNAL_SECRET}
+      POLARIS_CREDENTIAL: "${POLARIS_READER_ID}:${POLARIS_READER_SECRET}"
+      LAKEHOUSE_ACCESS_KEY: ${LAKEHOUSE_READER_ACCESS_KEY}
+      LAKEHOUSE_SECRET_KEY: ${LAKEHOUSE_READER_SECRET_KEY}
+    volumes:
+      - ./infra/trino/secure:/etc/trino:ro

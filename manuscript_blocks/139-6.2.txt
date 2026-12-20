@@ -1,0 +1,5 @@
+dc exec flink-jobmanager \
+  /opt/flink/bin/sql-client.sh \
+  -f /workspace/flink/order_preview.sql
+
+dc logs --tail=50 flink-taskmanager

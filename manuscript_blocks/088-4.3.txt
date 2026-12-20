@@ -1,0 +1,15 @@
+version: 2
+
+sources:
+  - name: emap_silver
+    database: emap
+    schema: silver
+    tables:
+      - name: order_lines
+      - name: dim_products
+
+  - name: baseline_gold
+    database: emap
+    schema: gold
+    tables:
+      - name: daily_sales

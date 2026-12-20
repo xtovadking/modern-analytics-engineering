@@ -1,0 +1,4 @@
+CREATE ROLE emap_superset LOGIN;
+\password emap_superset
+
+CREATE DATABASE emap_superset OWNER emap_superset;

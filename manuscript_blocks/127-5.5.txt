@@ -1,0 +1,75 @@
+import json
+from decimal import Decimal
+from confluent_kafka import Consumer, TopicPartition, KafkaError
+
+keys = {
+    "orders": "order_id",
+    "order_lines": "order_line_id",
+    "products": "product_id"
+}
+
+state = {table: {} for table in keys}
+watermarks = {}
+snapshots = set()
+transitions = []
+
+consumer = Consumer({
+    "bootstrap.servers": "127.0.0.1:9092",
+    "group.id": "emap-cdc-validation",
+    "enable.auto.commit": False,
+    "enable.partition.eof": True
+})
+
+for table, pk in keys.items():
+    topic = f"emap.cdc.source.{table}"
+    metadata = consumer.list_topics(topic, timeout=10).topics[topic]
+
+    for partition in metadata.partitions:
+        tp = TopicPartition(topic, partition)
+        low, high = consumer.get_watermark_offsets(tp, timeout=10)
+
+        if low != 0:
+            raise ValueError("Initial CDC history unavailable")
+
+        watermarks[f"{topic}:{partition}"] = high
+        consumer.assign([TopicPartition(topic, partition, low)])
+
+        if low == high:
+            continue
+
+        while True:
+            msg = consumer.poll(15)
+            if msg is None:
+                raise TimeoutError("Incomplete replay")
+
+            if msg.error():
+                if (msg.error().code() == KafkaError._PARTITION_EOF
+                        and msg.offset() >= high):
+                    break
+                raise RuntimeError(msg.error())
+
+            if msg.offset() >= high:
+                break
+
+            key = json.loads(msg.key())[pk]
+            event = json.loads(msg.value()) if msg.value() else None
+
+            if event is None or event["op"] == "d":
+                state[table].pop(key, None)
+            elif event["op"] in ("r", "c", "u"):
+                row = event["after"]
+                if event["op"] == "r":
+                    snapshots.add(table)
+                if table == "order_lines":
+                    row["unit_price"] = Decimal(row["unit_price"])
+                state[table][key] = row
+
+                if table == "orders" and key == 102 and event["op"] == "u":
+                    transitions.append(row["order_status"])
+            else:
+                raise ValueError("Unsupported CDC operation")
+
+            if msg.offset() + 1 >= high:
+                break
+
+consumer.close()

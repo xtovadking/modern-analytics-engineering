@@ -1,0 +1,2 @@
+event-listener.config-files=/etc/trino/kafka-event-listener.properties
+dc -f compose.security.yaml restart trino-secure

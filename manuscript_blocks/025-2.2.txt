@@ -1,0 +1,25 @@
+set -a
+source versions.env
+source .env
+set +a
+
+dc() {
+    docker compose -f compose.yaml -f compose.lakehouse.yaml "$@"
+}
+
+dc up -d --wait postgres rustfs
+
+dc exec -T postgres psql -U emap -d emap \
+    -v ON_ERROR_STOP=1 \
+    -v pw="$POLARIS_DB_PASSWORD" <<'SQL'
+SELECT format('CREATE ROLE polaris LOGIN PASSWORD %L', :'pw')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'polaris')
+\gexec
+CREATE SCHEMA IF NOT EXISTS polaris_schema AUTHORIZATION polaris;
+SQL
+
+dc run --rm polaris-bootstrap bootstrap \
+    -r EMAP \
+    -c "EMAP,$POLARIS_CLIENT_ID,$POLARIS_CLIENT_SECRET"
+
+dc up -d polaris

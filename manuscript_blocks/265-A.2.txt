@@ -1,0 +1,13 @@
+source .venv-dbt/bin/activate
+
+dbt build \
+    --project-dir transformations/dbt \
+    --profiles-dir transformations/dbt
+
+dbt test \
+    --project-dir transformations/dbt \
+    --profiles-dir transformations/dbt
+
+dbt docs generate \
+    --project-dir transformations/dbt \
+    --profiles-dir transformations/dbt

@@ -1,0 +1,2 @@
+CREATE ROLE emap_airflow LOGIN;
+CREATE DATABASE emap_airflow OWNER emap_airflow;

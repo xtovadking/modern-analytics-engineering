@@ -1,0 +1,2 @@
+source orchestration/airflow_env.sh
+airflow standalone

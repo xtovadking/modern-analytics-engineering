@@ -1,0 +1,17 @@
+umask 077
+SEC=infra/trino/secure
+
+mkdir -p "$SEC"
+dc cp trino:/etc/trino/. "$SEC/"
+
+openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
+    -subj "/CN=localhost" \
+    -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
+    -keyout "$SEC/server.key" \
+    -out "$SEC/server.crt"
+
+cat "$SEC/server.key" "$SEC/server.crt" > "$SEC/server.pem"
+
+touch "$SEC/password.db"
+htpasswd -B -C 12 "$SEC/password.db" emap_analyst
+htpasswd -B -C 12 "$SEC/password.db" emap_steward

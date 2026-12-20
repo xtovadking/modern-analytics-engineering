@@ -1,0 +1,1 @@
+python -m pytest tests/test_sales_contract.py -q

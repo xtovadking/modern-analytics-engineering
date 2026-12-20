@@ -1,0 +1,4 @@
+set -o pipefail
+mkdir -p reports
+run_spark /workspace/processing/lakehouse/benchmark_spark.py \
+    2>&1 | tee reports/spark_benchmark.txt

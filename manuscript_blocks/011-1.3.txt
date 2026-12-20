@@ -1,0 +1,21 @@
+umask 077
+
+if [ ! -f .env ]; then
+    password=$(python -c "import secrets; print(secrets.token_hex(16))")
+
+    printf 'POSTGRES_PASSWORD=%s\n' "$password" > .env
+    printf 'EMAP_DSN=postgresql://emap:%s@127.0.0.1:5433/emap\n' \
+        "$password" >> .env
+
+    unset password
+fi
+
+printf '\n.env\n.venv/\n__pycache__/\n.pytest_cache/\n' >> .gitignore
+
+set -a
+source versions.env
+source .env
+set +a
+
+docker compose up -d postgres
+docker compose ps

@@ -1,0 +1,5 @@
+dc ps
+
+dc logs --tail=100 flink-jobmanager flink-taskmanager
+
+curl -fsS http://127.0.0.1:8081/jobs/overview

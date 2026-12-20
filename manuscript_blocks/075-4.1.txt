@@ -1,0 +1,14 @@
+services:
+  trino:
+    image: trinodb/trino:${TRINO_VERSION}
+    ports:
+      - "127.0.0.1:8085:8080"
+    environment:
+      POLARIS_CREDENTIAL: ${POLARIS_WRITER_ID}:${POLARIS_WRITER_SECRET}
+      LAKEHOUSE_ACCESS_KEY: ${LAKEHOUSE_ACCESS_KEY}
+      LAKEHOUSE_SECRET_KEY: ${LAKEHOUSE_SECRET_KEY}
+    volumes:
+      - ./infra/trino/catalog/emap.properties:/etc/trino/catalog/emap.properties:ro
+    depends_on:
+      - polaris
+      - rustfs

@@ -1,0 +1,6 @@
+python streaming/flink_validation_events.py late
+
+dc exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
+    --bootstrap-server kafka:29092 \
+    --topic emap.events.orders.validation.late.v1 \
+    --from-beginning --max-messages 1 --timeout-ms 30000

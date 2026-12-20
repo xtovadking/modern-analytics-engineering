@@ -1,0 +1,2 @@
+dc_all exec flink-jobmanager /opt/flink/bin/flink \
+    savepoint "$JOB_ID" file:///opt/flink/state/savepoints

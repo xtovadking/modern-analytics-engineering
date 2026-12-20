@@ -1,0 +1,9 @@
+WITH order_lines (quantity, unit_price, order_status) AS (
+    VALUES
+        (2, DECIMAL '15.00', 'COMPLETED'),
+        (3, DECIMAL '5.00', 'COMPLETED'),
+        (1, DECIMAL '50.00', 'CANCELLED')
+)
+SELECT SUM(quantity * unit_price) AS completed_sales
+FROM order_lines
+WHERE order_status = 'COMPLETED';

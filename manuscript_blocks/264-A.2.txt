@@ -1,0 +1,1 @@
+airflow dags trigger emap_batch_pipeline --run-id "$RID"

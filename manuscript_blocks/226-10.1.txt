@@ -1,0 +1,7 @@
+kubectl -n emap-lab exec deploy/emap-query-coordinator -- \
+    trino --user emap_lab --execute \
+    "SELECT node_id, coordinator, state FROM system.runtime.nodes"
+
+kubectl -n emap-lab exec deploy/emap-query-coordinator -- \
+    trino --user emap_lab --execute \
+    "SELECT COUNT(*) FROM tpch.tiny.nation"

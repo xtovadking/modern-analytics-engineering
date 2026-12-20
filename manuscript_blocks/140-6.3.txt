@@ -1,0 +1,16 @@
+CREATE TEMPORARY VIEW on_time_events AS
+SELECT *
+FROM order_events
+WHERE schema_version = 1
+  AND event_id IS NOT NULL
+  AND event_ts IS NOT NULL
+  AND (
+      CURRENT_WATERMARK(event_ts) IS NULL
+      OR event_ts > CURRENT_WATERMARK(event_ts)
+  );
+
+CREATE TEMPORARY VIEW late_order_events AS
+SELECT event_id, event_type, event_ts
+FROM order_events
+WHERE schema_version = 1
+  AND event_ts <= CURRENT_WATERMARK(event_ts);

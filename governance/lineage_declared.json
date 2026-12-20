@@ -1,0 +1,16 @@
+[
+  ["postgres.source.orders", "emap.bronze.order_lines"],
+  ["postgres.source.order_lines", "emap.bronze.order_lines"],
+  ["datasets/staged/products.json", "emap.bronze.products"],
+  ["emap.bronze.order_lines", "emap.silver.order_lines"],
+  ["emap.bronze.products", "emap.silver.order_lines"],
+  ["emap.bronze.products", "emap.silver.dim_products"],
+  ["emap.bronze.product_changes", "emap.silver.dim_products"],
+  ["emap.silver.order_lines", "emap.gold.daily_sales"],
+  ["postgres.source.orders", "kafka:emap.cdc.source.orders"],
+  ["postgres.source.order_lines", "kafka:emap.cdc.source.order_lines"],
+  ["postgres.source.products", "kafka:emap.cdc.source.products"],
+  ["postgres.source.order_outbox", "kafka:emap.events.orders.v1"],
+  ["streaming/order_producer.py", "kafka:emap.events.orders.v1"],
+  ["kafka:emap.events.orders.v1", "emap.gold.order_event_windows"]
+]

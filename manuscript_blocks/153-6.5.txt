@@ -1,0 +1,19 @@
+CREATE TEMPORARY TABLE validation_late (
+    event_id STRING,
+    event_type STRING,
+    event_ts TIMESTAMP(3)
+) WITH (
+    'connector' = 'kafka',
+    'topic' = 'emap.events.orders.validation.late.v1',
+    'properties.bootstrap.servers' = 'kafka:29092',
+    'format' = 'json'
+);
+
+EXECUTE STATEMENT SET
+BEGIN
+    INSERT INTO emap.gold.order_event_windows_validation
+    SELECT * FROM order_window_metrics;
+
+    INSERT INTO validation_late
+    SELECT * FROM late_order_events;
+END;

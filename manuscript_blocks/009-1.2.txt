@@ -1,0 +1,20 @@
+platform: emap
+contract_version: 1
+
+workloads:
+  batch_analytics:
+    schedule_interval_minutes: 15
+    maximum_freshness_seconds: 3600
+
+  streaming_analytics:
+    visibility_p95_seconds: 120
+
+validation:
+  reference_fixture: datasets/fixtures/order_lines.csv
+  expected_completed_sales: "45.00"
+  duplicate_business_records: 0
+  unauthorized_access_allowed: false
+
+recovery:
+  target_recovery_minutes: 15
+  reconciliation_required: true

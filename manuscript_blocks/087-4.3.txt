@@ -1,0 +1,18 @@
+name: emap
+version: '1.0.0'
+config-version: 2
+profile: emap
+
+model-paths: ["models"]
+test-paths: ["tests"]
+
+models:
+  emap:
+    staging:
+      +materialized: ephemeral
+    marts:
+      +materialized: table
+      +on_table_exists: replace
+      +properties:
+        format: "'PARQUET'"
+        format_version: "2"

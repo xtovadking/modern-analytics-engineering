@@ -1,0 +1,8 @@
+dc up -d kafka
+
+dc exec kafka /opt/kafka/bin/kafka-topics.sh \
+  --bootstrap-server kafka:29092 \
+  --create --if-not-exists \
+  --topic emap.events.orders.v1 \
+  --partitions 3 \
+  --replication-factor 1

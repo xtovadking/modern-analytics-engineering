@@ -1,0 +1,6 @@
+dc exec -T trino trino --user emap_analyst \
+  --output-format CSV_HEADER \
+  --execute "$(cat "$project/analytics_acceptance.sql")" \
+  > "$run_dir/acceptance.csv"
+
+test "$(wc -l < "$run_dir/acceptance.csv")" -eq 2

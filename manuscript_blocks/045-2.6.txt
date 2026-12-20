@@ -1,0 +1,6 @@
+rc alias set emap-client http://127.0.0.1:9000 \
+  "$LAKEHOUSE_ACCESS_KEY" "$LAKEHOUSE_SECRET_KEY"
+
+rc ls emap-client/emap-warehouse
+
+rc alias remove emap-client

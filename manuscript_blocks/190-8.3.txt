@@ -1,0 +1,4 @@
+SELECT
+    COUNT(*) AS total_lines,
+    COUNT(order_id) AS visible_order_ids
+FROM emap.gold.fct_sales;

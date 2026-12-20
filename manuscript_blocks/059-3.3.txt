@@ -1,0 +1,32 @@
+if count:
+    spark.sql("""
+        MERGE INTO emap.silver.dim_products t
+        USING (
+            SELECT *, previous_from AS match_from,
+                   TRUE AS close_row
+            FROM pending_changes
+
+            UNION ALL
+
+            SELECT *, effective_date AS match_from,
+                   FALSE AS close_row
+            FROM pending_changes
+        ) s
+        ON t.product_id = s.product_id
+       AND t.valid_from = s.match_from
+
+        WHEN MATCHED AND s.close_row THEN
+            UPDATE SET valid_to = s.effective_date
+
+        WHEN NOT MATCHED AND NOT s.close_row THEN
+            INSERT (
+                product_id, category, valid_from,
+                valid_to, change_id
+            )
+            VALUES (
+                s.product_id, s.category,
+                s.effective_date, NULL, s.change_id
+            )
+    """)
+
+spark.stop()

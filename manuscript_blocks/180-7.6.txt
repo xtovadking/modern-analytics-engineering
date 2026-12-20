@@ -1,0 +1,8 @@
+airflow db check
+
+airflow jobs check --job-type SchedulerJob --local
+
+airflow dags list-import-errors --local
+
+airflow tasks states-for-dag-run \
+    emap_batch_pipeline "$RID"

@@ -1,0 +1,26 @@
+{
+  "catalogs": [
+    {
+      "group": "sales_reader|sales_steward",
+      "catalog": "emap",
+      "allow": "read-only"
+    }
+  ],
+  "tables": [
+    {
+      "group": "sales_reader|sales_steward",
+      "catalog": "emap",
+      "schema": "gold",
+      "table": "daily_sales_metrics",
+      "privileges": ["SELECT"]
+    },
+    {
+      "group": "sales_steward",
+      "catalog": "emap",
+      "schema": "gold",
+      "table": "fct_sales|dim_product",
+      "privileges": ["SELECT"]
+    }
+  ],
+  "procedures": []
+}

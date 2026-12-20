@@ -1,0 +1,8 @@
+SELECT COUNT(*) AS file_count,
+       SUM(file_size_in_bytes) AS storage_bytes
+FROM emap.lab."performance_sales$files"
+WHERE content = 0;
+
+SELECT COUNT(*) AS records,
+       SUM(line_amount) AS total_amount
+FROM emap.lab.performance_sales;

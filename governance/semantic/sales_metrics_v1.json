@@ -1,0 +1,13 @@
+{
+  "version": "1.0.0",
+  "dataset": "emap.gold.sales_metrics_v1",
+  "grain": "order_date",
+  "metrics": {
+    "revenue": "SUM(completed_revenue)",
+    "completed_orders": "SUM(completed_order_count)",
+    "average_order_value":
+      "SUM(completed_revenue) / NULLIF(SUM(completed_order_count), 0)",
+    "completion_rate":
+      "CAST(SUM(completed_line_count) AS DOUBLE) / NULLIF(SUM(line_count), 0)"
+  }
+}

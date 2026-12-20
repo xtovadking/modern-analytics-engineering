@@ -1,0 +1,2 @@
+ALTER TABLE emap.lab.performance_sales
+EXECUTE optimize(file_size_threshold => '16MB');

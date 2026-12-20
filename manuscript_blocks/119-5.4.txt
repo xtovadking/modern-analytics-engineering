@@ -1,0 +1,12 @@
+CREATE TABLE source.order_outbox (
+    id TEXT PRIMARY KEY,
+    aggregatetype TEXT NOT NULL,
+    aggregateid TEXT NOT NULL,
+    type TEXT NOT NULL,
+    payload JSONB NOT NULL
+);
+
+GRANT SELECT ON source.order_outbox TO emap_cdc;
+
+CREATE PUBLICATION emap_outbox_publication
+FOR TABLE source.order_outbox;

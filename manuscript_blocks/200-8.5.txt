@@ -1,0 +1,5 @@
+dc exec -T trino trino --user emap_orchestration \
+    --output-format CSV_HEADER \
+    --execute "$(cat transformations/dbt/analytics_acceptance.sql)" \
+    > "$REPORT/governance-current.csv" &&
+.venv-dbt/bin/python governance/approve_product.py "$REPORT"

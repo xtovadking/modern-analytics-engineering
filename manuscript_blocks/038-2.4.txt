@@ -1,0 +1,1 @@
+run_spark /workspace/processing/lakehouse/maintain_tables.py

@@ -1,0 +1,30 @@
+silver.createOrReplaceTempView("validated_orders")
+
+gold = spark.sql("""
+    SELECT
+        order_date,
+        COUNT(*) AS line_count,
+        SUM(
+            CASE WHEN order_status = 'COMPLETED'
+                 THEN 1 ELSE 0 END
+        ) AS completed_line_count,
+        SUM(
+            CASE WHEN order_status = 'COMPLETED'
+                 THEN line_amount ELSE 0 END
+        ) AS completed_revenue
+    FROM validated_orders
+    GROUP BY order_date
+""")
+
+result = gold.first()
+
+if (gold.count() != 1
+        or result.line_count != 3
+        or result.completed_line_count != 2
+        or result.completed_revenue != Decimal("45.00")):
+    raise ValueError("Sales reconciliation failed")
+
+publish_snapshot(spark, silver, "emap.silver.order_lines")
+publish_snapshot(spark, gold, "emap.gold.daily_sales")
+
+spark.stop()

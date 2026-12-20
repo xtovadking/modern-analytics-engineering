@@ -1,0 +1,9 @@
+SELECT name, snapshot_id
+FROM emap.lab.order_lines.refs;
+
+SELECT committed_at, snapshot_id, operation
+FROM emap.lab.order_lines.snapshots
+ORDER BY committed_at DESC;
+
+SELECT *
+FROM emap.lab.order_lines.history;

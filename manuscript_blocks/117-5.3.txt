@@ -1,0 +1,9 @@
+dc up -d connect
+
+curl -fsS -X PUT \
+  -H "Content-Type: application/json" \
+  --data @infra/kafka/emap-postgres.json \
+  http://127.0.0.1:8083/connectors/emap-postgres/config
+
+curl -fsS \
+  http://127.0.0.1:8083/connectors/emap-postgres/status

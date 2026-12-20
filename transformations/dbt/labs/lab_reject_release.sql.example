@@ -1,0 +1,3 @@
+{{ config(severity='error') }}
+
+SELECT 1 AS forced_failure

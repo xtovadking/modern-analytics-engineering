@@ -1,0 +1,16 @@
+set -o pipefail
+
+POLARIS_TOKEN=$(curl -fsS \
+    http://127.0.0.1:8181/api/catalog/v1/oauth/tokens \
+    -H "Polaris-Realm: EMAP" \
+    --user "$POLARIS_CLIENT_ID:$POLARIS_CLIENT_SECRET" \
+    -d grant_type=client_credentials \
+    -d scope=PRINCIPAL_ROLE:ALL |
+    python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+
+curl -fsS -X POST \
+    http://127.0.0.1:8181/api/management/v1/catalogs \
+    -H "Authorization: Bearer $POLARIS_TOKEN" \
+    -H "Polaris-Realm: EMAP" \
+    -H "Content-Type: application/json" \
+    -d @infra/lakehouse/catalog.json

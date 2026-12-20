@@ -1,0 +1,5 @@
+dbt_run() {
+    "$EMAP_ROOT/.venv-dbt/bin/dbt" "$@" \
+        --project-dir transformations/dbt \
+        --profiles-dir transformations/dbt
+}

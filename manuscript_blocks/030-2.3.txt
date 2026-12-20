@@ -1,0 +1,13 @@
+  spark:
+    image: ${SPARK_IMAGE}
+    profiles: ["spark"]
+    entrypoint: ["/opt/spark/bin/spark-submit"]
+    environment:
+      POLARIS_WRITER_ID: ${POLARIS_WRITER_ID}
+      POLARIS_WRITER_SECRET: ${POLARIS_WRITER_SECRET}
+      AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY}
+      AWS_REGION: us-east-1
+    volumes:
+      - ./processing:/workspace/processing:ro
+      - ./datasets:/workspace/datasets:ro

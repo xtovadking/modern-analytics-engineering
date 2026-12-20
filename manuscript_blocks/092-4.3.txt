@@ -1,0 +1,4 @@
+cd transformations/dbt
+
+dbt debug --profiles-dir .
+dbt run --profiles-dir .

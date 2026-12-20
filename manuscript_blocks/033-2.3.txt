@@ -1,0 +1,17 @@
+set -a
+source versions.env
+source .env
+set +a
+
+packages="org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:${ICEBERG_VERSION}"
+packages+=",org.apache.iceberg:iceberg-aws-bundle:${ICEBERG_VERSION}"
+packages+=",org.postgresql:postgresql:42.7.8"
+
+run_spark() {
+    dc run --rm spark --master 'local[2]' \
+        --conf spark.jars.ivy=/tmp/ivy \
+        --packages "$packages" \
+        "$@"
+}
+
+run_spark /workspace/processing/lakehouse/create_tables.py

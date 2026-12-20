@@ -1,0 +1,12 @@
+dc_all exec -T trino trino --user emap_orchestration
+SHOW SCHEMAS FROM emap;
+
+SHOW TABLES FROM emap.gold;
+
+SELECT * FROM emap.gold.daily_sales_metrics;
+
+SELECT snapshot_id, committed_at
+FROM emap.gold."daily_sales_metrics$snapshots";
+
+SELECT name, snapshot_id
+FROM emap.gold."daily_sales_metrics$refs";

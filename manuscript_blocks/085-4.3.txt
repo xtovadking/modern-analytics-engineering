@@ -1,0 +1,6 @@
+python3.11 -m venv .venv-dbt
+source .venv-dbt/bin/activate
+
+python -m pip install -r requirements/dbt.txt
+python -m pip check
+python -m pip freeze > requirements/dbt.lock

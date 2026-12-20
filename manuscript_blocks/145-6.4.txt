@@ -1,0 +1,15 @@
+base="https://repo.maven.apache.org/maven2/org/apache"
+
+for artifact in iceberg-flink-runtime-1.20 iceberg-aws-bundle
+do
+  curl -fL \
+    "$base/iceberg/${artifact}/1.12.0/${artifact}-1.12.0.jar" \
+    -o "infra/flink/lib/${artifact}-1.12.0.jar"
+done
+
+for artifact in hadoop-client-api hadoop-client-runtime
+do
+  curl -fL \
+    "$base/hadoop/${artifact}/3.3.6/${artifact}-3.3.6.jar" \
+    -o "infra/flink/lib/${artifact}-3.3.6.jar"
+done

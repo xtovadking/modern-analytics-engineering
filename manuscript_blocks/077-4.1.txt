@@ -1,0 +1,10 @@
+dc() {
+  docker compose \
+    -f compose.yaml \
+    -f compose.lakehouse.yaml \
+    -f compose.analytics.yaml "$@"
+}
+
+dc up -d trino
+
+dc exec trino trino --user emap_analyst

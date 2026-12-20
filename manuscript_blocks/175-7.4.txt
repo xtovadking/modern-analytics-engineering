@@ -1,0 +1,4 @@
+release_gate)
+    "$EMAP_ROOT/.venv-airflow/bin/python" \
+        orchestration/quality_gate.py
+    ;;

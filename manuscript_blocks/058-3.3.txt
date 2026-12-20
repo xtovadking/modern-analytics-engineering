@@ -1,0 +1,34 @@
+checkpoint = spark.sql("""
+    SELECT COALESCE(MAX(change_id), 0)
+    FROM emap.silver.dim_products
+""").first()[0]
+
+changes = spark.sql(f"""
+    SELECT c.*, d.valid_from AS previous_from,
+           d.category AS previous_category
+    FROM emap.bronze.product_changes c
+    LEFT JOIN emap.silver.dim_products d
+      ON c.product_id = d.product_id
+     AND d.valid_to IS NULL
+    WHERE c.change_id > {checkpoint}
+""").cache()
+
+count = changes.count()
+if count:
+    bounds = changes.selectExpr(
+        "min(change_id) AS lo", "max(change_id) AS hi").first()
+    if bounds.lo != checkpoint + 1 or bounds.hi != checkpoint + count:
+        raise ValueError("Gap in committed change sequence")
+
+if (changes.select("product_id").distinct().count() != count
+        or changes.select("change_id").distinct().count() != count):
+    raise ValueError("Conflicting change events")
+
+if changes.filter("""
+    previous_from IS NULL OR effective_date IS NULL
+    OR effective_date <= previous_from
+    OR category IS NULL OR category = previous_category
+""").count():
+    raise ValueError("Invalid product change")
+
+changes.createOrReplaceTempView("pending_changes")

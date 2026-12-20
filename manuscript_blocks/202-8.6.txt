@@ -1,0 +1,4 @@
+dc exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
+    --bootstrap-server kafka:29092 \
+    --topic emap.audit.trino.v1 \
+    --timeout-ms 60000

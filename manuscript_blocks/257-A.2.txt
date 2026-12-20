@@ -1,0 +1,5 @@
+run_spark /workspace/processing/lakehouse/ingest_batch.py
+
+run_spark /workspace/processing/lakehouse/transform_batch.py
+
+run_spark /workspace/processing/lakehouse/verify_batch.py

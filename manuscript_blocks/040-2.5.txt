@@ -1,0 +1,13 @@
+rc alias set emap-admin http://127.0.0.1:9000 \
+  "$RUSTFS_ACCESS_KEY" "$RUSTFS_SECRET_KEY"
+
+rc admin user add emap-admin \
+  "$LAKEHOUSE_ACCESS_KEY" "$LAKEHOUSE_SECRET_KEY"
+
+rc admin policy create emap-admin emap-lakehouse \
+  infra/lakehouse/storage_policy.json
+
+rc admin policy attach emap-admin emap-lakehouse \
+  --user "$LAKEHOUSE_ACCESS_KEY"
+
+rc alias remove emap-admin

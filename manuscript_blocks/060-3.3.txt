@@ -1,0 +1,2 @@
+run_spark /workspace/processing/lakehouse/increment_products.py
+run_spark /workspace/processing/lakehouse/increment_products.py

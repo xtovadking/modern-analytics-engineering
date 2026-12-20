@@ -1,0 +1,5 @@
+curl -fsS \
+  http://127.0.0.1:8083/connectors/emap-postgres/status
+
+curl -fsS \
+  http://127.0.0.1:8083/connectors/emap-outbox/status

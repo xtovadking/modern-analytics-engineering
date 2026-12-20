@@ -1,0 +1,5 @@
+CREATE ROLE emap_ingest LOGIN;
+
+GRANT USAGE ON SCHEMA source TO emap_ingest;
+
+GRANT SELECT ON source.order_lines, source.orders TO emap_ingest;

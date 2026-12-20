@@ -1,0 +1,8 @@
+docker compose version
+
+dc_all config --quiet
+dc_all ps
+dc_all logs --tail=100 trino
+
+dc_all exec trino java -version
+dc_all exec flink-jobmanager java -version

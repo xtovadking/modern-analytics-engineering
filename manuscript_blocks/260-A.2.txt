@@ -1,0 +1,10 @@
+dc_all exec kafka /opt/kafka/bin/kafka-topics.sh \
+    --bootstrap-server kafka:29092 --list
+
+dc_all exec kafka /opt/kafka/bin/kafka-consumer-groups.sh \
+    --bootstrap-server kafka:29092 \
+    --describe --group emap-flink-iceberg-v1
+
+curl -fsS http://127.0.0.1:8083/connectors/emap-postgres/status
+
+.venv/bin/python streaming/reconcile_cdc.py

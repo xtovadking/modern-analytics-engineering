@@ -1,0 +1,20 @@
+set -e -o pipefail
+rm -f "$REPORT"/{features.csv,feature_snapshot.csv,bi_metrics.json,ai_evidence.json}
+trino_csv "$(cat analytics/features/product_features_v1.sql)"
+
+trino_csv "SELECT * FROM emap.lab.product_features_v1
+           ORDER BY as_of_date" > "$REPORT/features.csv"
+
+trino_csv "SELECT snapshot_id
+           FROM emap.lab.\"product_features_v1\$refs\"
+           WHERE name = 'main'" > "$REPORT/feature_snapshot.csv"
+
+.venv-dbt/bin/python governance/query_secure.py emap_bi \
+    "SELECT order_date, completed_order_count, completed_revenue
+     FROM emap.gold.sales_metrics_v1
+     WHERE order_date = DATE '2026-01-01'" \
+    > "$REPORT/bi_metrics.json"
+
+.venv-dbt/bin/python analytics/ai/retrieve_sales.py \
+    "$REPORT" 2026-01-01 2026-01-01 \
+    > "$REPORT/ai_evidence.json"

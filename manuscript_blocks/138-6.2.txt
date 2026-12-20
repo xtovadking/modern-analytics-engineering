@@ -1,0 +1,13 @@
+CREATE TABLE order_preview (
+    event_id STRING,
+    order_id BIGINT,
+    event_type STRING,
+    event_ts TIMESTAMP(3)
+) WITH (
+    'connector' = 'print'
+);
+
+INSERT INTO order_preview
+SELECT event_id, order_id, event_type, event_ts
+FROM order_events
+WHERE schema_version = 1;

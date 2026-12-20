@@ -1,0 +1,4 @@
+SELECT COUNT(*) AS completed_lines,
+       SUM(quantity * unit_price) AS completed_revenue
+FROM warehouse.fact_order_lines
+WHERE order_status = 'COMPLETED';

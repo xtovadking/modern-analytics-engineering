@@ -1,0 +1,2 @@
+-r lakehouse.txt
+confluent-kafka==2.12.2

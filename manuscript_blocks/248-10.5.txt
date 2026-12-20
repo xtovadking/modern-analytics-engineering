@@ -1,0 +1,9 @@
+dc_all restart trino
+dc_all exec -T trino trino --user emap_orchestration \
+    --output-format CSV_HEADER \
+    --execute "$(cat transformations/dbt/analytics_acceptance.sql)" \
+    > "$REPORT/post_restart_gold.csv"
+
+cmp "$REPORT/gold.csv" "$REPORT/post_restart_gold.csv"
+
+python analytics/verify_delivery.py "$REPORT"

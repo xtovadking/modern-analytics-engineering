@@ -1,0 +1,11 @@
+dc exec kafka /opt/kafka/bin/kafka-topics.sh \
+  --bootstrap-server kafka:29092 \
+  --create \
+  --topic emap.events.orders.validation.v1 \
+  --partitions 1 \
+  --replication-factor 1
+
+dc exec kafka /opt/kafka/bin/kafka-topics.sh \
+    --bootstrap-server kafka:29092 --create --if-not-exists \
+    --topic emap.events.orders.validation.late.v1 \
+    --partitions 1 --replication-factor 1

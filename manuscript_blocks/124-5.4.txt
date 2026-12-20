@@ -1,0 +1,3 @@
+SELECT source.set_order_status(
+    102, 'COMPLETED', 'emap-order-102-completed-v1'
+);

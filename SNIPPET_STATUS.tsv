@@ -1,0 +1,270 @@
+snippet	classification	observed_check
+000-P.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+001-P.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+002-P.3.txt	shell	bash -n passed (not executed)
+003-P.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+004-P.3.txt	shell	bash -n passed (not executed)
+005-P.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+006-P.4.txt	Python	AST parsed (not run)
+007-P.4.txt	shell	bash -n passed (not executed)
+008-1.1.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+009-1.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+010-1.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+011-1.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+012-1.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+013-1.3.txt	Python	AST parsed (not run)
+014-1.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+015-1.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+016-1.4.txt	shell	bash -n passed (not executed)
+017-1.5.txt	Python	AST parsed (not run)
+018-1.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+019-1.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+020-1.6.txt	shell	bash -n passed (not executed)
+021-1.6.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+022-1.6.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+023-2.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+024-2.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+025-2.2.txt	shell	bash -n passed (not executed)
+026-2.2.txt	shell	bash -n passed (not executed)
+027-2.2.txt	JSON	decoded
+028-2.2.txt	shell	bash -n passed (not executed)
+029-2.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+030-2.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+031-2.3.txt	Python	AST parsed (not run)
+032-2.3.txt	Python	AST parsed (not run)
+033-2.3.txt	shell	bash -n passed (not executed)
+034-2.4.txt	Python	AST parsed (not run)
+035-2.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+036-2.4.txt	shell	bash -n passed (not executed)
+037-2.4.txt	Python	AST parsed (not run)
+038-2.4.txt	shell	bash -n passed (not executed)
+039-2.5.txt	JSON	decoded
+040-2.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+041-2.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+042-2.5.txt	Python	AST parsed (not run)
+043-2.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+044-2.6.txt	shell	bash -n passed (not executed)
+045-2.6.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+046-2.6.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+047-2.6.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+048-3.1.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+049-3.1.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+050-3.1.txt	shell	bash -n passed (not executed)
+051-3.1.txt	Python	AST parsed (not run)
+052-3.1.txt	Python	AST parsed (not run)
+053-3.1.txt	shell	bash -n passed (not executed)
+054-3.2.txt	Python	AST parsed (not run)
+055-3.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+056-3.2.txt	shell	bash -n passed (not executed)
+057-3.3.txt	Python	AST parsed (not run)
+058-3.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+059-3.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+060-3.3.txt	shell	bash -n passed (not executed)
+061-3.4.txt	Python	AST parsed (not run)
+062-3.4.txt	Python	AST parsed (not run)
+063-3.4.txt	shell	bash -n passed (not executed)
+064-3.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+065-3.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+066-3.5.txt	Python	AST parsed (not run)
+067-3.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+068-3.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+069-3.5.txt	Python	AST parsed (not run)
+070-3.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+071-3.6.txt	shell	bash -n passed (not executed)
+072-3.6.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+073-3.6.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+074-3.6.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+075-4.1.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+076-4.1.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+077-4.1.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+078-4.1.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+079-4.1.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+080-4.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+081-4.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+082-4.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+083-4.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+084-4.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+085-4.3.txt	shell	bash -n passed (not executed)
+086-4.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+087-4.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+088-4.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+089-4.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+090-4.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+091-4.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+092-4.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+093-4.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+094-4.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+095-4.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+096-4.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+097-4.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+098-4.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+099-4.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+100-4.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+101-4.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+102-4.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+103-4.5.txt	shell	bash -n passed (not executed)
+104-4.6.txt	shell	bash -n passed (not executed)
+105-4.6.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+106-4.6.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+107-4.6.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+108-5.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+109-5.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+110-5.2.txt	shell	bash -n passed (not executed)
+111-5.2.txt	Python	AST parsed (not run)
+112-5.2.txt	Python	AST parsed (not run)
+113-5.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+114-5.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+115-5.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+116-5.3.txt	JSON	decoded
+117-5.3.txt	shell	bash -n passed (not executed)
+118-5.3.txt	shell	bash -n passed (not executed)
+119-5.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+120-5.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+121-5.4.txt	shell	bash -n passed (not executed)
+122-5.4.txt	shell	bash -n passed (not executed)
+123-5.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+124-5.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+125-5.4.txt	shell	bash -n passed (not executed)
+126-5.4.txt	Python	AST parsed (not run)
+127-5.5.txt	Python	AST parsed (not run)
+128-5.5.txt	Python	AST parsed (not run)
+129-5.6.txt	shell	bash -n passed (not executed)
+130-5.6.txt	shell	bash -n passed (not executed)
+131-5.6.txt	shell	bash -n passed (not executed)
+132-5.6.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+133-6.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+134-6.2.txt	shell	bash -n passed (not executed)
+135-6.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+136-6.2.txt	shell	bash -n passed (not executed)
+137-6.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+138-6.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+139-6.2.txt	shell	bash -n passed (not executed)
+140-6.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+141-6.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+142-6.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+143-6.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+144-6.3.txt	shell	bash -n passed (not executed)
+145-6.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+146-6.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+147-6.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+148-6.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+149-6.4.txt	Python	AST parsed (not run)
+150-6.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+151-6.4.txt	shell	bash -n passed (not executed)
+152-6.5.txt	shell	bash -n passed (not executed)
+153-6.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+154-6.5.txt	Python	AST parsed (not run)
+155-6.5.txt	Python	AST parsed (not run)
+156-6.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+157-6.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+158-6.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+159-6.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+160-6.6.txt	shell	bash -n passed (not executed)
+161-6.6.txt	shell	bash -n passed (not executed)
+162-6.6.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+163-7.2.txt	shell	bash -n passed (not executed)
+164-7.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+165-7.2.txt	shell	bash -n passed (not executed)
+166-7.2.txt	shell	bash -n passed (not executed)
+167-7.2.txt	Python	AST parsed (not run)
+168-7.2.txt	shell	bash -n passed (not executed)
+169-7.2.txt	shell	bash -n passed (not executed)
+170-7.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+171-7.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+172-7.3.txt	Python	AST parsed (not run)
+173-7.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+174-7.4.txt	Python	AST parsed (not run)
+175-7.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+176-7.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+177-7.5.txt	shell	bash -n passed (not executed)
+178-7.5.txt	shell	bash -n passed (not executed)
+179-7.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+180-7.6.txt	shell	bash -n passed (not executed)
+181-8.1.txt	JSON	decoded
+182-8.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+183-8.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+184-8.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+185-8.2.txt	JSON	decoded
+186-8.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+187-8.2.txt	Python	AST parsed (not run)
+188-8.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+189-8.3.txt	JSON fragment / other	not standalone
+190-8.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+191-8.3.txt	shell	bash -n passed (not executed)
+192-8.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+193-8.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+194-8.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+195-8.4.txt	Python	AST parsed (not run)
+196-8.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+197-8.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+198-8.5.txt	Python	AST parsed (not run)
+199-8.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+200-8.5.txt	shell	bash -n passed (not executed)
+201-8.6.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+202-8.6.txt	shell	bash -n passed (not executed)
+203-9.1.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+204-9.1.txt	shell	bash -n passed (not executed)
+205-9.1.txt	Python	AST parsed (not run)
+206-9.1.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+207-9.1.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+208-9.1.txt	JSON	decoded
+209-9.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+210-9.2.txt	shell	bash -n passed (not executed)
+211-9.2.txt	JSON	decoded
+212-9.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+213-9.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+214-9.3.txt	shell	bash -n passed (not executed)
+215-9.4.txt	Python	AST parsed (not run)
+216-9.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+217-9.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+218-9.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+219-9.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+220-9.5.txt	Python	AST parsed (not run)
+221-9.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+222-9.6.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+223-10.1.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+224-10.1.txt	shell	bash -n passed (not executed)
+225-10.1.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+226-10.1.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+227-10.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+228-10.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+229-10.2.txt	shell	bash -n passed (not executed)
+230-10.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+231-10.2.txt	Python	AST parsed (not run)
+232-10.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+233-10.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+234-10.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+235-10.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+236-10.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+237-10.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+238-10.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+239-10.3.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+240-10.4.txt	Python	AST parsed (not run)
+241-10.4.txt	JSON	decoded
+242-10.4.txt	JSON	decoded
+243-10.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+244-10.4.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+245-10.5.txt	shell	bash -n passed (not executed)
+246-10.5.txt	shell	bash -n passed (not executed)
+247-10.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+248-10.5.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+249-10.6.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+250-10.6.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+251-A.1.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+252-A.1.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+253-A.1.txt	shell	bash -n passed (not executed)
+254-A.2.txt	shell	bash -n passed (not executed)
+255-A.2.txt	shell	bash -n passed (not executed)
+256-A.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+257-A.2.txt	shell	bash -n passed (not executed)
+258-A.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+259-A.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+260-A.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+261-A.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+262-A.2.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+263-A.2.txt	shell	bash -n passed (not executed)
+264-A.2.txt	shell	bash -n passed (not executed)
+265-A.2.txt	shell	bash -n passed (not executed)
+266-C.1.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed
+267-C.1.txt	Python	AST parsed (not run)
+268-C.1.txt	fragment / command / SQL / config; see named artifacts	not standalone-executed

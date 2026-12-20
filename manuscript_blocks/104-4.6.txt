@@ -1,0 +1,6 @@
+dc ps
+
+dc logs --tail=100 trino
+
+dc exec -T trino trino --user emap_analyst \
+  --execute "SHOW SCHEMAS FROM emap"

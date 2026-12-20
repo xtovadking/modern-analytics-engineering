@@ -1,0 +1,10 @@
+source .venv-airflow/bin/activate
+source orchestration/airflow_env.sh
+
+airflow db check
+airflow dags list
+airflow dags list-import-errors --local
+
+airflow dags state emap_batch_pipeline "$RID"
+
+airflow tasks states-for-dag-run emap_batch_pipeline "$RID"

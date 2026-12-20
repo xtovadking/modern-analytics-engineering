@@ -1,0 +1,10 @@
+set -e -o pipefail
+trino_csv() {
+    dc exec -T trino trino --user emap_orchestration \
+        --output-format CSV_HEADER --execute "$1"
+}
+
+trino_csv "$(cat transformations/dbt/analytics_acceptance.sql)" \
+    > "$REPORT/delivery-current.csv"
+
+cmp "$REPORT/gold.csv" "$REPORT/delivery-current.csv"

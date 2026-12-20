@@ -1,0 +1,7 @@
+dc ps
+
+dc logs --tail=100 kafka connect postgres
+
+dc exec kafka /opt/kafka/bin/kafka-topics.sh \
+  --bootstrap-server kafka:29092 \
+  --describe --topic emap.cdc.source.orders

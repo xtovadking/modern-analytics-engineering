@@ -1,0 +1,2 @@
+dbt build --select +daily_sales_metrics \
+  --profiles-dir .

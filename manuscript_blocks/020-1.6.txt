@@ -1,0 +1,13 @@
+set -a
+source versions.env
+source .env
+set +a
+
+docker compose config --quiet
+docker compose ps
+docker compose logs --tail=50 postgres
+
+docker compose exec -T postgres \
+    pg_isready -h 127.0.0.1 -U emap -d emap
+
+.venv/bin/python -m pip check
