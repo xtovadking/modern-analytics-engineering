@@ -1,0 +1,265 @@
+name: EMAP Live Kafka and CDC Validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kafka-cdc-validation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements/streaming.txt
+
+      - name: Prepare disposable laboratory
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p reports
+          : > .env
+          for key in POSTGRES_PASSWORD EMAP_CDC_PASSWORD EMAP_INGEST_PASSWORD; do
+            value=$(openssl rand -hex 24)
+            echo "::add-mask::$value"
+            printf '%s=%s\n' "$key" "$value" >> .env
+          done
+          source .env
+          source versions.env
+          printf 'EMAP_DSN=postgresql://emap:%s@127.0.0.1:5433/emap\n' "$POSTGRES_PASSWORD" >> .env
+          cluster_id=$(docker run --rm --entrypoint /opt/kafka/bin/kafka-storage.sh "apache/kafka:$KAFKA_VERSION" random-uuid)
+          test -n "$cluster_id"
+          printf 'KAFKA_CLUSTER_ID=%s\n' "$cluster_id" >> .env
+
+      - name: Validate Kafka delivery and broker restart
+        run: |
+          set -euo pipefail
+          set -a; source versions.env; source .env; set +a
+          dc() {
+            docker compose --env-file versions.env --env-file .env -f compose.yaml -f compose.kafka.yaml "$@"
+          }
+          wait_kafka() {
+            for attempt in $(seq 1 30); do
+              if dc exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --list > /dev/null 2>&1; then
+                return 0
+              fi
+              sleep 3
+            done
+            return 1
+          }
+          dc up -d --wait --wait-timeout 90 postgres kafka
+          wait_kafka
+          dc exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 \
+            --create --if-not-exists --topic emap.events.orders.v1 --partitions 3 --replication-factor 1
+          .venv/bin/python ingestion/load_baseline.py --reset-fixture
+          .venv/bin/python streaming/order_producer.py
+          .venv/bin/python streaming/order_consumer.py
+          .venv/bin/python streaming/order_producer.py
+          dc restart kafka
+          wait_kafka
+          .venv/bin/python streaming/order_consumer.py
+          .venv/bin/python - <<'PY' | tee reports/kafka-delivery.json
+          import json, sqlite3
+          from confluent_kafka import Consumer, TopicPartition
+          t = "emap.events.orders.v1"
+          c = Consumer({"bootstrap.servers":"127.0.0.1:9092","group.id":"emap-order-consumer-v1","enable.auto.commit":False})
+          try:
+              meta = c.list_topics(t, timeout=10).topics[t]
+              assert not meta.error
+              delivered = committed = 0
+              for p in meta.partitions:
+                  tp = TopicPartition(t,p)
+                  low, high = c.get_watermark_offsets(tp,timeout=10)
+                  assert low == 0
+                  delivered += high
+                  if high:
+                      offset = c.committed([tp],timeout=10)[0]
+                      assert not offset.error and offset.offset == high
+                      committed += offset.offset
+          finally:
+              c.close()
+          with sqlite3.connect("state/order_events.sqlite") as db:
+              rows = db.execute("SELECT event_id,payload FROM events").fetchall()
+          assert delivered == committed == 2
+          assert len(rows) == 1 and rows[0][0] == "emap-order-101-completed-v1"
+          assert json.loads(rows[0][1])["order_status"] == "COMPLETED"
+          print(json.dumps({"status":"passed","delivered_messages":delivered,"committed_offsets":committed,"unique_events":len(rows),"broker_restarted":True}))
+          PY
+
+      - name: Configure replication and transactional outbox
+        run: |
+          set -euo pipefail
+          set -a; source .env; set +a
+          dc() {
+            docker compose --env-file versions.env --env-file .env -f compose.yaml -f compose.kafka.yaml "$@"
+          }
+          dc exec -T postgres psql -U emap -d emap -v ON_ERROR_STOP=1 -v cdc_pw="$EMAP_CDC_PASSWORD" -v ingest_pw="$EMAP_INGEST_PASSWORD" <<'SQL'
+          SELECT format('CREATE ROLE emap_cdc LOGIN REPLICATION PASSWORD %L', :'cdc_pw')
+          \gexec
+          SELECT format('CREATE ROLE emap_ingest LOGIN PASSWORD %L', :'ingest_pw')
+          \gexec
+          GRANT CONNECT ON DATABASE emap TO emap_cdc, emap_ingest;
+          GRANT USAGE ON SCHEMA source TO emap_cdc, emap_ingest;
+          GRANT SELECT ON source.orders, source.order_lines, source.products TO emap_cdc, emap_ingest;
+          CREATE PUBLICATION emap_cdc_publication FOR TABLE source.orders, source.order_lines, source.products;
+          SQL
+          # Execute only the reviewed Chapter 5 SQL blocks for the outbox.
+          cat manuscript_blocks/119-5.4.txt manuscript_blocks/120-5.4.txt | dc exec -T postgres psql -U emap -d emap -v ON_ERROR_STOP=1
+          dc up -d connect
+
+      - name: Register Debezium connectors
+        run: |
+          set -euo pipefail
+          ready=0
+          for attempt in $(seq 1 60); do
+            if curl -fsS --max-time 5 http://127.0.0.1:8083/connectors > /dev/null 2>&1; then
+              ready=1; break
+            fi
+            sleep 3
+          done
+          test "$ready" = 1
+          for connector in emap-postgres emap-outbox; do
+            curl -fsS --max-time 60 -X PUT -H 'Content-Type: application/json' \
+              --data "@infra/kafka/$connector.json" \
+              "http://127.0.0.1:8083/connectors/$connector/config" > /dev/null
+          done
+          .venv/bin/python - <<'PY' | tee reports/cdc-connectors.json
+          import json,time,urllib.request
+          deadline = time.monotonic()+180
+          while time.monotonic()<deadline:
+              observed = {}
+              for name in ("emap-postgres","emap-outbox"):
+                  try:
+                      with urllib.request.urlopen(f"http://127.0.0.1:8083/connectors/{name}/status",timeout=5) as response:
+                          s = json.load(response)
+                  except OSError:
+                      continue
+                  state = s["connector"]["state"]
+                  tasks = [t["state"] for t in s["tasks"]]
+                  if state=="FAILED" or "FAILED" in tasks:
+                      raise RuntimeError(f"{name} failed; check its status")
+                  observed[name] = {"connector":state,"tasks":tasks}
+              if len(observed)==2 and all(v["connector"]=="RUNNING" and v["tasks"]==["RUNNING"] for v in observed.values()):
+                  print(json.dumps(observed)); break
+              time.sleep(3)
+          else:
+              raise TimeoutError("Debezium connectors not ready")
+          PY
+
+      - name: Verify live CDC snapshots and transactional events
+        run: |
+          set -euo pipefail
+          set -a; source .env; set +a
+          .venv/bin/python - <<'PY' | tee reports/cdc-events.json
+          import json, os, time
+          from datetime import datetime, timedelta
+          import psycopg
+          from confluent_kafka import Consumer,TopicPartition,OFFSET_BEGINNING
+
+          tables = {"orders":"order_id","order_lines":"order_line_id","products":"product_id"}
+          cdc = {f"emap.cdc.source.{t}":t for t in tables}
+          event_topic = "emap.events.orders.v1"
+          topics = set(cdc)|{event_topic}
+          snapshots = {t:set() for t in tables}
+          changes, outbox = [], {}
+          with psycopg.connect(os.environ["EMAP_DSN"]) as db:
+              expected = {t:{row[0] for row in db.execute(f"SELECT {pk} FROM source.{t}")} for t,pk in tables.items()}
+          assert all(len(v)==3 for v in expected.values())
+          c = Consumer({"bootstrap.servers":"127.0.0.1:9092","group.id":"emap-live-cdc-probe","enable.auto.commit":False,"auto.offset.reset":"earliest"})
+
+          def wait_until(predicate,description):
+              deadline = time.monotonic()+120
+              while time.monotonic()<deadline:
+                  if predicate(): return
+                  msg = c.poll(1)
+                  if msg is None: continue
+                  if msg.error(): raise RuntimeError(msg.error())
+                  if msg.value() is None: continue
+                  event = json.loads(msg.value())
+                  if msg.topic() in cdc:
+                      t = cdc[msg.topic()]
+                      key = json.loads(msg.key())[tables[t]]
+                      if event["op"]=="r": snapshots[t].add(key)
+                      if t=="orders" and key==102 and event["op"]=="u":
+                          changes.append(event["after"]["order_status"])
+                  elif msg.topic()==event_topic and isinstance(event,dict):
+                      eid = event.get("event_id")
+                      if eid in {"emap-order-102-cancelled-v1","emap-order-102-completed-v1"}:
+                          assert msg.key()==b"102"
+                          assert type(event["schema_version"]) is int and event["schema_version"]==1
+                          assert event["order_id"]==102
+                          assert event["event_type"]=="order."+event["order_status"].lower()
+                          assert datetime.fromisoformat(event["event_time"]).utcoffset()==timedelta(0)
+                          if eid in outbox: assert outbox[eid]==event["order_status"]
+                          outbox[eid]=event["order_status"]
+              raise TimeoutError(description)
+
+          try:
+              deadline = time.monotonic()+120
+              while time.monotonic()<deadline:
+                  meta = c.list_topics(timeout=5).topics
+                  if all(t in meta and not meta[t].error and meta[t].partitions for t in topics):
+                      break
+                  time.sleep(3)
+              else:
+                  raise TimeoutError("Required CDC topics missing")
+              c.assign([TopicPartition(t,p,OFFSET_BEGINNING) for t in sorted(topics) for p in meta[t].partitions])
+              wait_until(lambda:snapshots==expected,"Initial snapshot incomplete")
+              deadline = time.monotonic()+90
+              while time.monotonic()<deadline:
+                  with psycopg.connect(os.environ["EMAP_DSN"]) as db:
+                      count = db.execute("SELECT count(*) FROM pg_replication_slots WHERE active AND slot_name IN ('emap_cdc_slot','emap_outbox_slot')").fetchone()[0]
+                  if count==2: break
+                  time.sleep(2)
+              else:
+                  raise TimeoutError("Both replication slots must be active")
+              for state,eid in (("CANCELLED","emap-order-102-cancelled-v1"),("COMPLETED","emap-order-102-completed-v1")):
+                  with psycopg.connect(os.environ["EMAP_DSN"]) as db:
+                      db.execute("SELECT source.set_order_status(%s,%s,%s)",(102,state,eid))
+                      assert db.execute("SELECT order_status FROM source.orders WHERE order_id=102").fetchone()[0]==state
+                  wait_until(lambda:bool(changes) and changes[-1]==state and outbox.get(eid)==state,f"CDC/outbox event missing: {state}")
+              assert changes==["CANCELLED","COMPLETED"] and len(outbox)==2
+              with psycopg.connect(os.environ["EMAP_DSN"]) as db:
+                  count=db.execute("SELECT count(*) FROM source.order_outbox").fetchone()[0]
+                  assert count==2
+              print(json.dumps({"status":"passed","snapshot_rows":{t:len(v) for t,v in snapshots.items()},"order_102_transitions":changes,"outbox_events":outbox,"outbox_database_rows":count},sort_keys=True))
+          finally:
+              c.close()
+          PY
+
+      - name: Reconcile CDC history with PostgreSQL
+        run: |
+          set -euo pipefail
+          set -a; source .env; set +a
+          .venv/bin/python streaming/reconcile_cdc.py | tee reports/cdc-reconciliation.json
+          test -s datasets/staged/cdc_order_lines.json
+          cp datasets/staged/cdc_order_lines.json reports/cdc-export.json
+
+      - name: Save Kafka and CDC evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: emap-kafka-cdc-evidence
+          path: |
+            reports/kafka-delivery.json
+            reports/cdc-*.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Clean up disposable infrastructure
+        if: always()
+        run: |
+          if [ -s .env ] && grep -q '^KAFKA_CLUSTER_ID=' .env; then
+            docker compose --env-file versions.env --env-file .env -f compose.yaml -f compose.kafka.yaml down -v
+          fi
+          rm -f .env
