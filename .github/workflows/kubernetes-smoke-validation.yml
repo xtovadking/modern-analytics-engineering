@@ -71,19 +71,29 @@ jobs:
             --kube-context "$KUBE_CONTEXT" --namespace "$KUBE_NAMESPACE" --create-namespace \
             -f infra/kubernetes/trino-values.yaml --atomic --wait --timeout 10m
           k() { kubectl --context "$KUBE_CONTEXT" -n "$KUBE_NAMESPACE" "$@"; }
-          k rollout status deployment/emap-query-coordinator --timeout=180s
-          k rollout status deployment/emap-query-worker --timeout=180s
+          selector='app.kubernetes.io/instance=emap-query'
+          coordinator=$(k get deployment -l "$selector,app.kubernetes.io/component=coordinator" -o name)
+          worker=$(k get deployment -l "$selector,app.kubernetes.io/component=worker" -o name)
+          [[ "$coordinator" =~ ^deployment\.apps/[a-z0-9.-]+$ ]]
+          [[ "$worker" =~ ^deployment\.apps/[a-z0-9.-]+$ ]]
+          test "$coordinator" != "$worker"
+          printf 'Coordinator: %s\nWorker: %s\n' "$coordinator" "$worker"
+          k rollout status "$coordinator" --timeout=180s
+          k rollout status "$worker" --timeout=180s
           k get pods,deployments,services -o wide | tee reports/kubernetes-workloads.txt
-          k get deployment emap-query-coordinator emap-query-worker -o json > reports/trino-deployments.json
+          k get "$coordinator" "$worker" -o json > reports/trino-deployments.json
           helm status emap-query --kube-context "$KUBE_CONTEXT" -n "$KUBE_NAMESPACE" -o json > reports/helm-status.json
           python - <<'PY'
           import json
           from pathlib import Path
           p=Path("reports")
           items=json.loads((p/"trino-deployments.json").read_text())["items"]
-          observed={x["metadata"]["name"]:x for x in items}
-          for name,replicas in (("emap-query-coordinator",1),("emap-query-worker",2)):
-              d=observed[name]
+          assert len(items)==2
+          observed={x["metadata"]["labels"]["app.kubernetes.io/component"]:x for x in items}
+          assert set(observed)=={"coordinator","worker"}
+          for component,replicas in (("coordinator",1),("worker",2)):
+              d=observed[component]
+              assert d["metadata"]["labels"]["app.kubernetes.io/instance"]=="emap-query"
               assert d["spec"]["replicas"]==replicas
               assert d["status"].get("readyReplicas",0)==replicas
               assert d["status"].get("availableReplicas",0)==replicas
@@ -96,7 +106,9 @@ jobs:
         run: |
           set -euo pipefail
           k() { kubectl --context "$KUBE_CONTEXT" -n "$KUBE_NAMESPACE" "$@"; }
-          sql() { k exec deploy/emap-query-coordinator -- trino --user emap_lab --output-format CSV_HEADER --execute "$1"; }
+          coordinator=$(k get deployment -l 'app.kubernetes.io/instance=emap-query,app.kubernetes.io/component=coordinator' -o name)
+          [[ "$coordinator" =~ ^deployment\.apps/[a-z0-9.-]+$ ]]
+          sql() { k exec "$coordinator" -- trino --user emap_lab --output-format CSV_HEADER --execute "$1"; }
           ready=0
           for attempt in $(seq 1 30); do
             if sql "SELECT node_id, coordinator, state FROM system.runtime.nodes ORDER BY node_id" > reports/trino-runtime-nodes.csv; then
