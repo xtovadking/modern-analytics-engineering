@@ -1,0 +1,547 @@
+name: EMAP Coordinated Recovery and Operations Validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  recovery-operations-validation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      COMPOSE_PROJECT_NAME: emap-restore-source-${{ github.run_id }}-${{ github.run_attempt }}
+      RECOVERY_PROJECT: emap-restore-target-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install pinned dependencies
+        run: |
+          set -euo pipefail
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements/lakehouse.txt
+          python -m venv .venv-dbt
+          .venv-dbt/bin/python -m pip install -r requirements/dbt.txt
+          mkdir -p reports
+
+      - name: Start isolated PostgreSQL and lakehouse services
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s\n' 'RUSTFS_ACCESS_KEY=emaplabstorage' 'POLARIS_CLIENT_ID=emap_admin' \
+            'POLARIS_WRITER_ID=pending' 'POLARIS_WRITER_SECRET=pending' > .env
+          for key in POSTGRES_PASSWORD POLARIS_DB_PASSWORD RUSTFS_SECRET_KEY POLARIS_CLIENT_SECRET EMAP_INGEST_PASSWORD; do
+            value=$(openssl rand -hex 24)
+            echo "::add-mask::$value"
+            printf '%s=%s\n' "$key" "$value" >> .env
+          done
+          source .env
+          # Initial laboratory storage credentials, not production-scoped credentials.
+          printf 'LAKEHOUSE_ACCESS_KEY=%s\nLAKEHOUSE_SECRET_KEY=%s\n' "$RUSTFS_ACCESS_KEY" "$RUSTFS_SECRET_KEY" >> .env
+          printf 'EMAP_DSN=postgresql://emap:%s@127.0.0.1:5433/emap\n' "$POSTGRES_PASSWORD" >> .env
+          set -a; source versions.env; source .env; set +a
+          dc() {
+            docker compose --env-file versions.env --env-file .env -f compose.yaml -f compose.lakehouse.initial.yaml -f compose.analytics.yaml "$@"
+          }
+          dc up -d --wait --wait-timeout 90 postgres rustfs
+          .venv/bin/python ingestion/load_baseline.py --reset-fixture
+          dc exec -T postgres psql -U emap -d emap -v ON_ERROR_STOP=1 -v polaris_pw="$POLARIS_DB_PASSWORD" -v ingest_pw="$EMAP_INGEST_PASSWORD" <<'SQL'
+          SELECT format('CREATE ROLE polaris LOGIN PASSWORD %L', :'polaris_pw')
+          \gexec
+          CREATE SCHEMA IF NOT EXISTS polaris_schema AUTHORIZATION polaris;
+          SELECT format('CREATE ROLE emap_ingest LOGIN PASSWORD %L', :'ingest_pw')
+          \gexec
+          GRANT CONNECT ON DATABASE emap TO emap_ingest;
+          GRANT USAGE ON SCHEMA source, warehouse TO emap_ingest;
+          GRANT SELECT ON source.orders, source.order_lines, source.products, warehouse.fact_order_lines TO emap_ingest;
+          SQL
+          dc run --rm -T polaris-bootstrap bootstrap -r EMAP -c "EMAP,$POLARIS_CLIENT_ID,$POLARIS_CLIENT_SECRET"
+          dc up -d polaris
+          .venv/bin/python - <<'PY'
+          import os,time,boto3
+          from botocore.config import Config
+          s3=boto3.client("s3",endpoint_url="http://127.0.0.1:9000",
+              aws_access_key_id=os.environ["RUSTFS_ACCESS_KEY"],
+              aws_secret_access_key=os.environ["RUSTFS_SECRET_KEY"],region_name="us-east-1",
+              config=Config(s3={"addressing_style":"path"},connect_timeout=3,read_timeout=3,retries={"max_attempts":0}))
+          for attempt in range(40):
+              try:
+                  buckets=s3.list_buckets()["Buckets"]
+                  break
+              except Exception:
+                  if attempt==39: raise
+                  time.sleep(3)
+          if "emap-warehouse" not in [b["Name"] for b in buckets]:
+              s3.create_bucket(Bucket="emap-warehouse")
+          s3.head_bucket(Bucket="emap-warehouse")
+          PY
+
+      - name: Bootstrap Polaris catalog and writer
+        run: |
+          set -euo pipefail
+          set -a; source .env; set +a
+          get_token() {
+            curl -fsS --max-time 8 http://127.0.0.1:8181/api/catalog/v1/oauth/tokens \
+              -H 'Polaris-Realm: EMAP' --user "$POLARIS_CLIENT_ID:$POLARIS_CLIENT_SECRET" \
+              -d grant_type=client_credentials -d scope=PRINCIPAL_ROLE:ALL |
+              python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])'
+          }
+          POLARIS_TOKEN=""
+          for attempt in $(seq 1 40); do
+            if POLARIS_TOKEN=$(get_token 2>/dev/null) && [ -n "$POLARIS_TOKEN" ]; then break; fi
+            sleep 3
+          done
+          test -n "$POLARIS_TOKEN"
+          echo "::add-mask::$POLARIS_TOKEN"
+          api() {
+            curl -fsS --max-time 30 -X "$1" "http://127.0.0.1:8181/api/management/v1/$2" \
+              -H "Authorization: Bearer $POLARIS_TOKEN" -H 'Polaris-Realm: EMAP' \
+              -H 'Content-Type: application/json' -d "$3"
+          }
+          api POST catalogs '@infra/lakehouse/catalog.json' > /dev/null
+          api POST principals '{"principal":{"name":"emap_writer"}}' | python -c 'import json,sys,shlex
+          c=json.load(sys.stdin)["credentials"]
+          print("POLARIS_WRITER_ID="+shlex.quote(c["clientId"]))
+          print("POLARIS_WRITER_SECRET="+shlex.quote(c["clientSecret"]))' >> .env
+          set -a; source .env; set +a
+          echo "::add-mask::$POLARIS_WRITER_ID"
+          echo "::add-mask::$POLARIS_WRITER_SECRET"
+          api POST principal-roles '{"principalRole":{"name":"writer"}}' > /dev/null
+          api POST catalogs/emap/catalog-roles '{"catalogRole":{"name":"content_writer"}}' > /dev/null
+          api PUT principals/emap_writer/principal-roles '{"principalRole":{"name":"writer"}}' > /dev/null
+          api PUT principal-roles/writer/catalog-roles/emap '{"catalogRole":{"name":"content_writer"}}' > /dev/null
+          api PUT catalogs/emap/catalog-roles/content_writer/grants '{"grant":{"type":"catalog","privilege":"CATALOG_MANAGE_CONTENT"}}' > /dev/null
+
+      - name: Execute live Spark batch migration and incremental updates
+        run: |
+          set -euo pipefail
+          set -a; source versions.env; source .env; set +a
+          dc() {
+            docker compose --env-file versions.env --env-file .env -f compose.yaml -f compose.lakehouse.initial.yaml -f compose.analytics.yaml "$@"
+          }
+          packages="org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:$ICEBERG_VERSION,org.apache.iceberg:iceberg-aws-bundle:$ICEBERG_VERSION,org.postgresql:postgresql:$POSTGRES_JDBC_VERSION"
+          run_spark() {
+            dc run --rm -T -e EMAP_INGEST_PASSWORD spark --master 'local[2]' \
+              --conf spark.jars.ivy=/tmp/ivy \
+              --conf 'spark.redaction.regex=(?i)secret|password|token|access[.]?key|credential' \
+              --packages "$packages" "/workspace/processing/lakehouse/$1.py"
+          }
+          cat > processing/lakehouse/ci_batch_init.py <<'PY'
+          from session import create_session
+          spark=create_session("EMAP-batch-initialization")
+          try:
+              for ns in ("bronze","silver","gold"):
+                  spark.sql(f"CREATE NAMESPACE IF NOT EXISTS emap.{ns}")
+          finally:
+              spark.stop()
+          PY
+          mkdir -p datasets/staged
+          .venv/bin/python -m http.server 8765 --bind 127.0.0.1 --directory datasets/fixtures > /tmp/emap-product-http.log 2>&1 &
+          fixture_pid=$!
+          trap 'kill "$fixture_pid" 2>/dev/null || true; rm -f processing/lakehouse/ci_batch_init.py' EXIT
+          curl -fsS --retry 5 --retry-connrefused --max-time 10 http://127.0.0.1:8765/products.json -o datasets/staged/products.json.tmp
+          mv datasets/staged/products.json.tmp datasets/staged/products.json
+          run_spark ci_batch_init
+          run_spark ingest_batch
+          run_spark transform_batch
+          run_spark increment_products
+          run_spark increment_products
+          run_spark verify_batch | tee /tmp/emap-batch-verification.log
+          grep '^EMAP_BATCH_ACCEPTANCE=' /tmp/emap-batch-verification.log > reports/batch-acceptance.txt
+          dc up -d trino
+          ready=0
+          for attempt in $(seq 1 40); do
+            if curl -fsS --max-time 5 http://127.0.0.1:8085/v1/info > /tmp/emap-trino-info.json 2>/dev/null &&
+              python -c 'import json; assert not json.load(open("/tmp/emap-trino-info.json")).get("starting",True)' 2>/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 3
+          done
+          test "$ready" = 1
+          dc exec -T trino trino --user emap_dbt --output-format CSV_HEADER \
+            --execute "SELECT * FROM emap.silver.dim_products ORDER BY product_id, valid_from" > reports/product-history.csv
+          .venv/bin/python - <<'PY'
+          import csv
+          with open("reports/product-history.csv",newline="") as f:
+              rows=list(csv.DictReader(f))
+          assert len(rows)==4, rows
+          history=[r for r in rows if int(r["product_id"])==1002]
+          assert len(history)==2
+          assert history[0]["category"]=="Office Supplies" and history[0]["valid_to"]=="2026-01-02"
+          assert history[1]["category"]=="Office Equipment" and history[1]["valid_from"]=="2026-01-02"
+          assert history[1]["valid_to"] in ("","NULL","null")
+          assert [int(r["change_id"]) for r in history]==[0,1]
+          PY
+
+      - name: Build dbt models and validate real Trino results
+        run: |
+          set -euo pipefail
+          set -a; source .env; set +a
+          dc() {
+            docker compose --env-file versions.env --env-file .env -f compose.yaml -f compose.lakehouse.initial.yaml -f compose.analytics.yaml "$@"
+          }
+          dbt_run() {
+            .venv-dbt/bin/dbt "$@" --project-dir transformations/dbt --profiles-dir transformations/dbt
+          }
+          dbt_run debug
+          dbt_run build --target-path "$PWD/reports/dbt-build"
+          dbt_run test --target-path "$PWD/reports/dbt-test"
+          dc exec -T trino trino --user emap_orchestration --output-format CSV_HEADER \
+            --execute "$(cat transformations/dbt/analytics_acceptance.sql)" > reports/gold.csv
+          .venv/bin/python - <<'PY' | tee reports/dbt-acceptance.json
+          import csv,json
+          from decimal import Decimal
+          required={"reconcile_daily_sales","product_history_integrity","fixture_gold_contract"}
+          checks={}
+          for phase in ("dbt-build","dbt-test"):
+              data=json.load(open(f"reports/{phase}/run_results.json"))["results"]
+              assert data and all(r["status"] in {"success","pass"} for r in data)
+              passed={r["unique_id"].split(".")[-1] for r in data if r["status"]=="pass"}
+              assert required<=passed
+              checks[phase]={"successful_models":sum(r["status"]=="success" for r in data),"passed_tests":len(passed)}
+          with open("reports/gold.csv",newline="") as f:
+              records=list(csv.DictReader(f))
+          assert len(records)==1
+          row=records[0]
+          assert row["order_date"]=="2026-01-01"
+          assert tuple(int(row[k]) for k in ("line_count","completed_line_count","completed_order_count"))==(3,2,2)
+          assert Decimal(row["completed_revenue"])==Decimal("45.00")
+          for k in ("dimension_snapshot","fact_snapshot","metrics_snapshot"):
+              assert 0<int(row[k])<2**63
+          print(json.dumps({"status":"passed","dbt":checks,"gold":row},sort_keys=True))
+          PY
+
+      - name: Measure live Iceberg benchmark and verify optimization preserves totals
+        run: |
+          set -euo pipefail
+          set -a; source versions.env; source .env; set +a
+          dc() { docker compose --env-file versions.env --env-file .env -f compose.yaml -f compose.lakehouse.initial.yaml -f compose.analytics.yaml "$@"; }
+          trino_csv() { dc exec -T trino trino --user emap_orchestration --output-format CSV_HEADER --execute "$1"; }
+          trino_csv 'CREATE SCHEMA IF NOT EXISTS emap.lab'
+          trino_csv "$(cat analytics/performance/lakehouse_benchmark.sql)"
+          for batch in {0..9}; do
+            trino_csv "INSERT INTO emap.lab.performance_sales
+              SELECT $batch * 1000 + n,
+                DATE_ADD('day', MOD(n, 10), DATE '2026-01-01'),
+                DECIMAL '10.00'
+              FROM UNNEST(SEQUENCE(1, 1000)) AS t(n)"
+          done
+          total_sql='SELECT COUNT(*) AS records, SUM(line_amount) AS total_amount FROM emap.lab.performance_sales'
+          files_sql='SELECT COUNT(*) AS file_count, SUM(file_size_in_bytes) AS storage_bytes FROM emap.lab."performance_sales$files" WHERE content = 0'
+          query="SELECT SUM(line_amount) AS day_total FROM emap.lab.performance_sales WHERE order_date = DATE '2026-01-01'"
+          trino_csv "$total_sql" > reports/performance-before.csv
+          trino_csv "$files_sql" > reports/files-before.csv
+          for phase in before after; do
+            if [ "$phase" = after ]; then
+              trino_csv "ALTER TABLE emap.lab.performance_sales EXECUTE optimize(file_size_threshold => '16MB')"
+              trino_csv "$total_sql" > reports/performance-after.csv
+              trino_csv "$files_sql" > reports/files-after.csv
+            fi
+            trino_csv "EXPLAIN ANALYZE $query" > "reports/explain-$phase.csv"
+            start=$(date +%s%N)
+            trino_csv "$query" > "reports/day-$phase.csv"
+            end=$(date +%s%N)
+            printf '%s\n' "$(( (end-start)/1000000 ))" > "reports/elapsed-$phase-ms.txt"
+          done
+          .venv/bin/python - <<'PY'
+          from pathlib import Path
+          from decimal import Decimal
+          import csv,json
+          def row(name):
+              result=list(csv.DictReader(Path("reports",name).open()))
+              assert len(result)==1
+              return result[0]
+          measurements={}
+          for phase in ("before","after"):
+              total=row(f"performance-{phase}.csv")
+              assert int(total["records"])==10000 and Decimal(total["total_amount"])==Decimal("100000.00")
+              assert Decimal(row(f"day-{phase}.csv")["day_total"])==Decimal("10000.00")
+              files=row(f"files-{phase}.csv")
+              n,size=int(files["file_count"]),int(files["storage_bytes"])
+              assert n>0 and size>0
+              elapsed=int(Path(f"reports/elapsed-{phase}-ms.txt").read_text())
+              assert elapsed>0
+              measurements[phase]={"records":10000,"total_amount":"100000.00","day_total":"10000.00","file_count":n,"storage_bytes":size,"cli_wall_ms":elapsed}
+          Path("reports/performance-validation.json").write_text(json.dumps({"status":"passed","measurements":measurements,"scope":"10,000 synthetic rows; one CLI wall-clock sample per phase includes startup overhead; no production performance or speedup claim"},indent=2))
+          PY
+
+      - name: Capture a quiesced PostgreSQL catalog and S3 object backup
+        run: |
+          set -euo pipefail
+          umask 077
+          set -a; source versions.env; source .env; set +a
+          dc() { docker compose --env-file versions.env --env-file .env -f compose.yaml -f compose.lakehouse.initial.yaml -f compose.analytics.yaml "$@"; }
+          test "$COMPOSE_PROJECT_NAME" != "$RECOVERY_PROJECT"
+          mkdir -p backups/ci-recovery/objects
+          export BACKUP_DIR="$PWD/backups/ci-recovery"
+          .venv/bin/python operations/read_sales.py operations/warehouse_route.json 2026-01-01 > reports/warehouse-before.json
+          dc exec -T postgres psql -U emap -d emap -v ON_ERROR_STOP=1 < benchmarks/warehouse_baseline.sql > reports/warehouse-before.txt
+          dc exec -T trino trino --user emap_orchestration --output-format CSV_HEADER --execute "$(cat transformations/dbt/analytics_acceptance.sql)" > reports/pre-restore-gold.csv
+          cmp reports/gold.csv reports/pre-restore-gold.csv
+          # No Spark, dbt or application writers remain; stop Trino and Polaris before coordinated capture.
+          dc stop trino polaris
+          source_pg=$(docker inspect "$(dc ps -q postgres)" --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}')
+          source_s3=$(docker inspect "$(dc ps -q rustfs)" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}')
+          test "$source_pg" = "${COMPOSE_PROJECT_NAME}_postgres_data"
+          test "$source_s3" = "${COMPOSE_PROJECT_NAME}_lakehouse_data"
+          export SOURCE_PG_VOLUME="$source_pg" SOURCE_S3_VOLUME="$source_s3"
+          dc exec -T postgres pg_dump -U emap -d emap -Fc > "$BACKUP_DIR/emap.dump"
+          test -s "$BACKUP_DIR/emap.dump"
+          dc exec -T postgres pg_restore --list < "$BACKUP_DIR/emap.dump" > "$BACKUP_DIR/pg-toc.txt"
+          grep -q 'polaris_schema' "$BACKUP_DIR/pg-toc.txt"
+          cat > "$BACKUP_DIR/s3_backup.py" <<'PY'
+          import hashlib,json,os,sys,time
+          from pathlib import Path
+          import boto3
+          from botocore.config import Config
+          backup=Path(os.environ["BACKUP_DIR"])
+          bucket="emap-warehouse"
+          endpoint="http://127.0.0.1:9000"
+          s3=boto3.client("s3",endpoint_url=endpoint,region_name="us-east-1",
+              aws_access_key_id=os.environ["RUSTFS_ACCESS_KEY"],
+              aws_secret_access_key=os.environ["RUSTFS_SECRET_KEY"],
+              config=Config(s3={"addressing_style":"path"},connect_timeout=3,read_timeout=30,retries={"max_attempts":3}))
+          for attempt in range(40):
+              try:
+                  buckets={b["Name"] for b in s3.list_buckets()["Buckets"]}
+                  break
+              except Exception:
+                  if attempt==39: raise
+                  time.sleep(3)
+          def sha(data):
+              return hashlib.sha256(data).hexdigest()
+          def inventory(save):
+              entries=[]
+              seen=set()
+              for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket):
+                  for item in page.get("Contents",[]):
+                      key=item["Key"]
+                      assert key not in seen
+                      seen.add(key)
+                      obj=s3.get_object(Bucket=bucket,Key=key)
+                      stream=obj["Body"]
+                      try:
+                          data=stream.read()
+                      finally:
+                          stream.close()
+                      assert len(data)==item["Size"]
+                      name=sha(key.encode())
+                      if save:
+                          (backup/"objects"/name).write_bytes(data)
+                      entries.append({"key":key,"bytes":len(data),"sha256":sha(data),"file":name})
+              assert entries and any(e["key"].endswith(".parquet") for e in entries)
+              assert any(e["key"].endswith(".metadata.json") for e in entries)
+              return sorted(entries,key=lambda x:x["key"])
+          mode=sys.argv[1]
+          if mode=="backup":
+              assert bucket in buckets
+              manifest=inventory(True)
+              Path("reports/source-object-manifest.json").write_text(json.dumps(manifest,indent=2))
+              (backup/"objects.json").write_text(json.dumps(manifest,indent=2))
+          elif mode=="restore":
+              assert bucket not in buckets,"Target bucket already exists"
+              manifest=json.loads((backup/"objects.json").read_text())
+              assert manifest
+              s3.create_bucket(Bucket=bucket)
+              for entry in manifest:
+                  data=(backup/"objects"/entry["file"]).read_bytes()
+                  assert sha(data)==entry["sha256"] and len(data)==entry["bytes"]
+                  s3.put_object(Bucket=bucket,Key=entry["key"],Body=data)
+              actual=inventory(False)
+              assert actual==manifest,"Restored object inventory or content hash mismatch"
+              Path("reports/restored-object-manifest.json").write_text(json.dumps(actual,indent=2))
+          else:
+              raise ValueError("Invalid backup mode")
+          print(f"S3 {mode}: {len(manifest)} objects; {sum(e['bytes'] for e in manifest)} bytes")
+          PY
+          .venv/bin/python "$BACKUP_DIR/s3_backup.py" backup
+          .venv/bin/python - <<'PY'
+          from pathlib import Path
+          import hashlib,json,os
+          b=Path(os.environ["BACKUP_DIR"])
+          manifest=json.loads((b/"objects.json").read_text())
+          dump=b/"emap.dump"
+          summary={"source_project":os.environ["COMPOSE_PROJECT_NAME"],"postgres_volume":os.environ["SOURCE_PG_VOLUME"],"object_volume":os.environ["SOURCE_S3_VOLUME"],"database_dump_sha256":hashlib.sha256(dump.read_bytes()).hexdigest(),"database_dump_bytes":dump.stat().st_size,"object_manifest_sha256":hashlib.sha256((b/"objects.json").read_bytes()).hexdigest(),"object_count":len(manifest),"object_bytes":sum(e["bytes"] for e in manifest),"writers_quiesced":True}
+          Path("reports/backup-manifest.json").write_text(json.dumps(summary,indent=2))
+          PY
+          # Intentionally keep the source volumes; only the new project will be read after restoration.
+          dc down
+          test -z "$(dc ps -q)"
+
+      - name: Restore into fresh PostgreSQL and object storage volumes
+        run: |
+          set -euo pipefail
+          umask 077
+          set -a; source versions.env; source .env; set +a
+          export BACKUP_DIR="$PWD/backups/ci-recovery"
+          dc() { docker compose -p "$RECOVERY_PROJECT" --env-file versions.env --env-file .env -f compose.yaml -f compose.lakehouse.initial.yaml -f compose.analytics.yaml "$@"; }
+          test "$COMPOSE_PROJECT_NAME" != "$RECOVERY_PROJECT"
+          test -z "$(docker volume ls --filter "label=com.docker.compose.project=$RECOVERY_PROJECT" -q)"
+          dc up -d --wait --wait-timeout 90 postgres rustfs
+          target_pg=$(docker inspect "$(dc ps -q postgres)" --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}')
+          target_s3=$(docker inspect "$(dc ps -q rustfs)" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}')
+          test "$target_pg" = "${RECOVERY_PROJECT}_postgres_data"
+          test "$target_s3" = "${RECOVERY_PROJECT}_lakehouse_data"
+          export TARGET_PG_VOLUME="$target_pg" TARGET_S3_VOLUME="$target_s3"
+          dc exec -T postgres psql -U emap -d emap -tA -v ON_ERROR_STOP=1 --execute "SELECT to_regnamespace('source') IS NULL AND to_regnamespace('polaris_schema') IS NULL" | grep -Fx t
+          # pg_dump captures database objects, not cluster-global login roles. Recreate this lab's
+          # roles with its existing temporary passwords before restoring ownership and ACLs.
+          dc exec -T postgres psql -U emap -d emap -v ON_ERROR_STOP=1 -v polaris_pw="$POLARIS_DB_PASSWORD" -v ingest_pw="$EMAP_INGEST_PASSWORD" <<'SQL'
+          SELECT format('CREATE ROLE polaris LOGIN PASSWORD %L', :'polaris_pw')
+          \gexec
+          SELECT format('CREATE ROLE emap_ingest LOGIN PASSWORD %L', :'ingest_pw')
+          \gexec
+          SQL
+          .venv/bin/python - <<'PY'
+          import hashlib,json,os
+          from pathlib import Path
+          b=Path(os.environ["BACKUP_DIR"])
+          m=json.loads(Path("reports/backup-manifest.json").read_text())
+          assert m["database_dump_sha256"]==hashlib.sha256((b/"emap.dump").read_bytes()).hexdigest()
+          assert m["object_manifest_sha256"]==hashlib.sha256((b/"objects.json").read_bytes()).hexdigest()
+          assert m["postgres_volume"]!=os.environ["TARGET_PG_VOLUME"] and m["object_volume"]!=os.environ["TARGET_S3_VOLUME"]
+          PY
+          started=$(date +%s)
+          dc exec -T postgres pg_restore -U emap -d emap --exit-on-error --single-transaction < "$BACKUP_DIR/emap.dump"
+          .venv/bin/python "$BACKUP_DIR/s3_backup.py" restore
+          cmp reports/source-object-manifest.json reports/restored-object-manifest.json
+          # Never re-bootstrap Polaris on the target: use the restored catalog state and credentials.
+          dc up -d polaris
+          ready=0
+          for attempt in $(seq 1 60); do
+            if curl -fsS --max-time 8 http://127.0.0.1:8181/api/catalog/v1/oauth/tokens \
+               -H 'Polaris-Realm: EMAP' --user "$POLARIS_WRITER_ID:$POLARIS_WRITER_SECRET" \
+               -d grant_type=client_credentials -d scope=PRINCIPAL_ROLE:ALL 2>/dev/null | python -c 'import json,sys; assert json.load(sys.stdin).get("access_token")' 2>/dev/null; then
+              ready=1; break
+            fi
+            sleep 3
+          done
+          test "$ready" = 1
+          dc up -d trino
+          ready=0
+          for attempt in $(seq 1 60); do
+            if curl -fsS --max-time 5 http://127.0.0.1:8085/v1/info 2>/dev/null | python -c 'import json,sys; assert not json.load(sys.stdin).get("starting",True)' 2>/dev/null; then
+              ready=1; break
+            fi
+            sleep 3
+          done
+          test "$ready" = 1
+          dc exec -T trino trino --user emap_orchestration --output-format CSV_HEADER --execute "$(cat transformations/dbt/analytics_acceptance.sql)" > reports/post-restore-gold.csv
+          cmp reports/pre-restore-gold.csv reports/post-restore-gold.csv
+          .venv/bin/python operations/read_sales.py operations/warehouse_route.json 2026-01-01 > reports/warehouse-after.json
+          cmp reports/warehouse-before.json reports/warehouse-after.json
+          dc exec -T postgres psql -U emap -d emap -v ON_ERROR_STOP=1 < benchmarks/warehouse_baseline.sql > reports/warehouse-after.txt
+          snap=$(python -c 'import csv; print(next(csv.DictReader(open("reports/pre-restore-gold.csv")))["metrics_snapshot"])')
+          [[ "$snap" =~ ^[0-9]+$ ]]
+          dc exec -T trino trino --user emap_orchestration --output-format CSV_HEADER --execute "SELECT order_date, completed_order_count, completed_revenue FROM emap.gold.daily_sales_metrics FOR VERSION AS OF $snap" > reports/restored-snapshot.csv
+          dc exec -T trino trino --user emap_orchestration --output-format CSV_HEADER --execute 'SELECT COUNT(*) AS records, SUM(line_amount) AS total_amount FROM emap.lab.performance_sales' > reports/performance-restored.csv
+          cmp reports/performance-after.csv reports/performance-restored.csv
+          .venv-dbt/bin/dbt test --project-dir transformations/dbt --profiles-dir transformations/dbt --target-path "$PWD/reports/dbt-restored"
+          export RESTORE_TEST_SECONDS="$(( $(date +%s)-started ))"
+          .venv/bin/python - <<'PY'
+          from pathlib import Path
+          from decimal import Decimal
+          import hashlib,json,os,csv
+          root=Path("reports")
+          b=json.loads((root/"backup-manifest.json").read_text())
+          original=(root/"pre-restore-gold.csv").read_bytes()
+          recovered=(root/"post-restore-gold.csv").read_bytes()
+          assert original==recovered
+          row=next(csv.DictReader(recovered.decode().splitlines()))
+          assert tuple(int(row[k]) for k in ("line_count","completed_line_count","completed_order_count"))==(3,2,2)
+          assert Decimal(row["completed_revenue"])==Decimal("45.00")
+          pinned=list(csv.DictReader((root/"restored-snapshot.csv").read_text().splitlines()))
+          assert len(pinned)==1
+          assert pinned[0]["order_date"]=="2026-01-01" and int(pinned[0]["completed_order_count"])==2 and Decimal(pinned[0]["completed_revenue"])==Decimal("45.00")
+          assert json.loads((root/"warehouse-after.json").read_text())==[["2026-01-01",2,"45.00"]]
+          results=json.loads((root/"dbt-restored/run_results.json").read_text())["results"]
+          assert len(results)==12 and all(r["status"]=="pass" for r in results)
+          source_objects=(root/"source-object-manifest.json").read_bytes()
+          restored_objects=(root/"restored-object-manifest.json").read_bytes()
+          assert source_objects==restored_objects and hashlib.sha256(source_objects).hexdigest()==b["object_manifest_sha256"]
+          report={**b,"status":"passed","target_project":os.environ["RECOVERY_PROJECT"],"target_postgres_volume":os.environ["TARGET_PG_VOLUME"],"target_object_volume":os.environ["TARGET_S3_VOLUME"],"fresh_target":True,"catalog_restored_without_bootstrap":True,"all_object_hashes_matched":True,"gold_sha256":hashlib.sha256(recovered).hexdigest(),"gold_snapshot_ids":{k:row[k] for k in ("dimension_snapshot","fact_snapshot","metrics_snapshot")},"restored_revenue":"45.00","dbt_tests_passed":len(results),"test_elapsed_seconds":int(os.environ["RESTORE_TEST_SECONDS"]),"scope":"quiesced disposable lab logical PostgreSQL and Iceberg bucket object restore into separate volumes; existing lab login roles recreated; not production IAM, continuous replication, or full disaster-recovery certification"}
+          (root/"coordinated-recovery-validation.json").write_text(json.dumps(report,indent=2))
+          print("Coordinated restore verified: original snapshot IDs, revenue, all object hashes and dbt tests")
+          PY
+
+      - name: Validate live Prometheus scraping on the recovered Trino service
+        run: |
+          set -euo pipefail
+          dc() { docker compose -p "$RECOVERY_PROJECT" --env-file versions.env --env-file .env -f compose.yaml -f compose.lakehouse.initial.yaml -f compose.analytics.yaml -f compose.monitoring.yaml "$@"; }
+          dc up -d prometheus
+          .venv/bin/python - <<'PY'
+          import json,time
+          from urllib.request import urlopen
+          from urllib.parse import urlencode
+          from pathlib import Path
+          def query(expr):
+              url="http://127.0.0.1:9090/api/v1/query?"+urlencode({"query":expr})
+              with urlopen(url,timeout=10) as f:
+                  data=json.load(f)
+              assert data["status"]=="success"
+              result=data["data"]["result"]
+              return float(result[0]["value"][1]) if len(result)==1 else None
+          for attempt in range(50):
+              try:
+                  up=query('up{job="emap-trino"}')
+                  samples=query('scrape_samples_scraped{job="emap-trino"}')
+                  if up==1 and samples and samples>0:
+                      break
+              except (OSError,ValueError,KeyError,AssertionError):
+                  pass
+              time.sleep(3)
+          else:
+              raise RuntimeError("Prometheus did not observe a healthy Trino scrape")
+          Path("reports/monitoring-validation.json").write_text(json.dumps({"status":"passed","target":"trino:8080/metrics","up":up,"scrape_samples_scraped":int(samples),"scope":"live scrape of recovered disposable internal Trino endpoint, not secure production monitoring or alert delivery certification"},indent=2))
+          PY
+
+      - name: Save non-sensitive recovery and operations evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: emap-recovery-operations-evidence
+          path: |
+            reports/backup-manifest.json
+            reports/source-object-manifest.json
+            reports/restored-object-manifest.json
+            reports/coordinated-recovery-validation.json
+            reports/pre-restore-gold.csv
+            reports/post-restore-gold.csv
+            reports/restored-snapshot.csv
+            reports/warehouse-before.json
+            reports/warehouse-after.json
+            reports/warehouse-before.txt
+            reports/warehouse-after.txt
+            reports/performance-validation.json
+            reports/performance-before.csv
+            reports/performance-after.csv
+            reports/performance-restored.csv
+            reports/files-before.csv
+            reports/files-after.csv
+            reports/day-before.csv
+            reports/day-after.csv
+            reports/explain-before.csv
+            reports/explain-after.csv
+            reports/elapsed-before-ms.txt
+            reports/elapsed-after-ms.txt
+            reports/monitoring-validation.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Clean up both disposable environments and private backup material
+        if: always()
+        run: |
+          if [ -s .env ]; then
+            for project in "$COMPOSE_PROJECT_NAME" "$RECOVERY_PROJECT"; do
+              docker compose -p "$project" --env-file versions.env --env-file .env -f compose.yaml -f compose.lakehouse.initial.yaml -f compose.analytics.yaml -f compose.monitoring.yaml down -v --remove-orphans || true
+            done
+          fi
+          rm -rf backups/ci-recovery
+          rm -f .env processing/lakehouse/ci_batch_init.py
