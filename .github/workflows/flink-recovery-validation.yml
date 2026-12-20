@@ -27,7 +27,7 @@ jobs:
           mkdir -p infra/flink/lib reports
           download() {
             local group="$1" artifact="$2" version="$3"
-            curl -fL --retry 3 --max-time 180 \
+            curl -fL --retry 5 --retry-delay 60 --retry-max-time 600 --max-time 180 \
               "https://repo.maven.apache.org/maven2/org/apache/$group/$artifact/$version/$artifact-$version.jar" \
               -o "infra/flink/lib/$artifact-$version.jar"
           }
