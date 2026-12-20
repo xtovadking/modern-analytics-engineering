@@ -682,7 +682,9 @@ jobs:
         CREATE DATABASE emap_superset OWNER emap_superset;
         SQL
         python -m venv .venv-superset
-        .venv-superset/bin/python -m pip install "apache-superset[postgres,trino]==6.1.0"
+        .venv-superset/bin/python -m pip install "apache-superset[postgres,trino]==6.1.0" "rich==14.2.0"
+        .venv-superset/bin/python -m pip check
+        .venv-superset/bin/python -c "from rich.console import Console; print('Superset CLI dependency available')"
         export FLASK_APP=superset
         export SUPERSET_CONFIG_PATH="$PWD/analytics/superset_config.py"
         .venv-superset/bin/superset db upgrade
