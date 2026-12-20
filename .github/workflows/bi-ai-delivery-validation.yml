@@ -1,0 +1,837 @@
+name: EMAP Business Intelligence and AI Delivery Validation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bi-ai-delivery-validation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        persist-credentials: 'false'
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.11'
+    - name: Install pinned Python, Spark client, dbt and Airflow dependencies
+      run: |
+        set -euo pipefail
+        python -m venv .venv
+        .venv/bin/python -m pip install -r requirements/streaming.txt
+        python -m venv .venv-dbt
+        .venv-dbt/bin/python -m pip install -r requirements/dbt.txt
+        python -m venv .venv-airflow
+        source versions.env
+        .venv-airflow/bin/python -m pip install "apache-airflow[postgres]==$AIRFLOW_VERSION" \
+          --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-$AIRFLOW_VERSION/constraints-3.11.txt"
+        mkdir -p reports
+    - name: Start disposable PostgreSQL, Kafka and lakehouse infrastructure
+      run: |
+        set -euo pipefail
+        umask 077
+        printf '%s\n' 'RUSTFS_ACCESS_KEY=emaplabstorage' 'POLARIS_CLIENT_ID=emap_admin' \
+          'POLARIS_WRITER_ID=pending' 'POLARIS_WRITER_SECRET=pending' > .env
+        for key in POSTGRES_PASSWORD POLARIS_DB_PASSWORD RUSTFS_SECRET_KEY POLARIS_CLIENT_SECRET EMAP_INGEST_PASSWORD EMAP_CDC_PASSWORD EMAP_AIRFLOW_PASSWORD; do
+          value=$(openssl rand -hex 24)
+          echo "::add-mask::$value"
+          printf '%s=%s\n' "$key" "$value" >> .env
+        done
+        source .env
+        # Initial laboratory storage credentials, not production-scoped credentials.
+        printf 'LAKEHOUSE_ACCESS_KEY=%s\nLAKEHOUSE_SECRET_KEY=%s\n' "$RUSTFS_ACCESS_KEY" "$RUSTFS_SECRET_KEY" >> .env
+        printf 'EMAP_DSN=postgresql://emap:%s@127.0.0.1:5433/emap\n' "$POSTGRES_PASSWORD" >> .env
+        source versions.env
+        cluster_id=$(docker run --rm --entrypoint /opt/kafka/bin/kafka-storage.sh "apache/kafka:$KAFKA_VERSION" random-uuid)
+        test -n "$cluster_id"
+        printf 'KAFKA_CLUSTER_ID=%s\n' "$cluster_id" >> .env
+        set -a; source versions.env; source .env; set +a
+        dc() {
+          docker compose --env-file versions.env --env-file .env -f compose.yaml -f compose.lakehouse.yaml -f compose.analytics.yaml -f compose.kafka.yaml "$@"
+        }
+        dc up -d --wait --wait-timeout 90 postgres rustfs kafka
+        .venv/bin/python ingestion/load_baseline.py --reset-fixture
+        dc exec -T postgres psql -U emap -d emap -v ON_ERROR_STOP=1 -v polaris_pw="$POLARIS_DB_PASSWORD" -v ingest_pw="$EMAP_INGEST_PASSWORD" -v airflow_pw="$EMAP_AIRFLOW_PASSWORD" -v cdc_pw="$EMAP_CDC_PASSWORD" <<'SQL'
+        SELECT format('CREATE ROLE polaris LOGIN PASSWORD %L', :'polaris_pw')
+        \gexec
+        CREATE SCHEMA IF NOT EXISTS polaris_schema AUTHORIZATION polaris;
+        SELECT format('CREATE ROLE emap_ingest LOGIN PASSWORD %L', :'ingest_pw')
+        \gexec
+        GRANT CONNECT ON DATABASE emap TO emap_ingest;
+        GRANT USAGE ON SCHEMA source, warehouse TO emap_ingest;
+        GRANT SELECT ON source.orders, source.order_lines, source.products, warehouse.fact_order_lines TO emap_ingest;
+        SELECT format('CREATE ROLE emap_airflow LOGIN PASSWORD %L', :'airflow_pw')
+        \gexec
+        CREATE DATABASE emap_airflow OWNER emap_airflow;
+        SELECT format('CREATE ROLE emap_cdc LOGIN REPLICATION PASSWORD %L', :'cdc_pw')
+        \gexec
+        GRANT CONNECT ON DATABASE emap TO emap_cdc;
+        GRANT USAGE ON SCHEMA source TO emap_cdc;
+        GRANT SELECT ON source.orders, source.order_lines, source.products TO emap_cdc;
+        CREATE PUBLICATION emap_cdc_publication FOR TABLE source.orders, source.order_lines, source.products;
+        SQL
+        dc run --rm -T polaris-bootstrap bootstrap -r EMAP -c "EMAP,$POLARIS_CLIENT_ID,$POLARIS_CLIENT_SECRET"
+        dc up -d polaris
+        .venv/bin/python - <<'PY'
+        import os,time,boto3
+        from botocore.config import Config
+        s3=boto3.client("s3",endpoint_url="http://127.0.0.1:9000",
+            aws_access_key_id=os.environ["RUSTFS_ACCESS_KEY"],
+            aws_secret_access_key=os.environ["RUSTFS_SECRET_KEY"],region_name="us-east-1",
+            config=Config(s3={"addressing_style":"path"},connect_timeout=3,read_timeout=3,retries={"max_attempts":0}))
+        for attempt in range(40):
+            try:
+                buckets=s3.list_buckets()["Buckets"]
+                break
+            except Exception:
+                if attempt==39: raise
+                time.sleep(3)
+        if "emap-warehouse" not in [b["Name"] for b in buckets]:
+            s3.create_bucket(Bucket="emap-warehouse")
+        s3.head_bucket(Bucket="emap-warehouse")
+        PY
+    - name: Provision scoped lakehouse writer
+      run: |
+        set -euo pipefail
+        set -a; source versions.env; source .env; set +a
+        # Pin the official RustFS CLI release; no repository or production credentials.
+        curl -fsSL --retry 4 --retry-delay 5 --max-time 120 \
+          https://github.com/rustfs/cli/releases/download/v0.1.30/rustfs-cli-linux-amd64-v0.1.30.tar.gz \
+          -o /tmp/emap-rc.tar.gz
+        mkdir -p /tmp/emap-rc
+        tar -xzf /tmp/emap-rc.tar.gz -C /tmp/emap-rc
+        sudo install -m 0755 /tmp/emap-rc/rc /usr/local/bin/rc
+        rc --version
+        umask 077
+        writer_secret=$(openssl rand -hex 24)
+        echo "::add-mask::$writer_secret"
+        # Replace temporary administrator aliases with the scoped writer before workload execution.
+        sed -i '/^LAKEHOUSE_ACCESS_KEY=/d; /^LAKEHOUSE_SECRET_KEY=/d' .env
+        printf 'LAKEHOUSE_ACCESS_KEY=EMAPWRITER\nLAKEHOUSE_SECRET_KEY=%s\n' "$writer_secret" >> .env
+        set -a; source .env; set +a
+        rc alias set emap-admin http://127.0.0.1:9000 "$RUSTFS_ACCESS_KEY" "$RUSTFS_SECRET_KEY" >/dev/null 2>&1
+        trap 'rc alias remove emap-admin >/dev/null 2>&1 || true' EXIT
+        rc admin user add emap-admin "$LAKEHOUSE_ACCESS_KEY" "$LAKEHOUSE_SECRET_KEY" >/dev/null 2>&1
+        rc admin policy create emap-admin emap-lakehouse infra/lakehouse/storage_policy.json >/dev/null
+        rc admin policy attach emap-admin emap-lakehouse --user "$LAKEHOUSE_ACCESS_KEY" >/dev/null
+        docker compose --env-file versions.env --env-file .env -f compose.yaml -f compose.lakehouse.yaml -f compose.analytics.yaml -f compose.kafka.yaml up -d --force-recreate polaris
+    - name: Bootstrap Polaris catalog and writer
+      run: |
+        set -euo pipefail
+        set -a; source .env; set +a
+        get_token() {
+          curl -fsS --max-time 8 http://127.0.0.1:8181/api/catalog/v1/oauth/tokens \
+            -H 'Polaris-Realm: EMAP' --user "$POLARIS_CLIENT_ID:$POLARIS_CLIENT_SECRET" \
+            -d grant_type=client_credentials -d scope=PRINCIPAL_ROLE:ALL |
+            python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])'
+        }
+        POLARIS_TOKEN=""
+        for attempt in $(seq 1 40); do
+          if POLARIS_TOKEN=$(get_token 2>/dev/null) && [ -n "$POLARIS_TOKEN" ]; then break; fi
+          sleep 3
+        done
+        test -n "$POLARIS_TOKEN"
+        echo "::add-mask::$POLARIS_TOKEN"
+        api() {
+          curl -fsS --max-time 30 -X "$1" "http://127.0.0.1:8181/api/management/v1/$2" \
+            -H "Authorization: Bearer $POLARIS_TOKEN" -H 'Polaris-Realm: EMAP' \
+            -H 'Content-Type: application/json' -d "$3"
+        }
+        api POST catalogs '@infra/lakehouse/catalog.json' > /dev/null
+        api POST principals '{"principal":{"name":"emap_writer"}}' | python -c 'import json,sys,shlex
+        c=json.load(sys.stdin)["credentials"]
+        print("POLARIS_WRITER_ID="+shlex.quote(c["clientId"]))
+        print("POLARIS_WRITER_SECRET="+shlex.quote(c["clientSecret"]))' >> .env
+        set -a; source .env; set +a
+        echo "::add-mask::$POLARIS_WRITER_ID"
+        echo "::add-mask::$POLARIS_WRITER_SECRET"
+        api POST principal-roles '{"principalRole":{"name":"writer"}}' > /dev/null
+        api POST catalogs/emap/catalog-roles '{"catalogRole":{"name":"content_writer"}}' > /dev/null
+        api PUT principals/emap_writer/principal-roles '{"principalRole":{"name":"writer"}}' > /dev/null
+        api PUT principal-roles/writer/catalog-roles/emap '{"catalogRole":{"name":"content_writer"}}' > /dev/null
+        api PUT catalogs/emap/catalog-roles/content_writer/grants '{"grant":{"type":"catalog","privilege":"CATALOG_MANAGE_CONTENT"}}' > /dev/null
+    - name: Configure PostgreSQL replication and transactional outbox
+      run: |
+        set -euo pipefail
+        set -a; source .env; set +a
+        dc() {
+          docker compose --env-file versions.env --env-file .env -f compose.yaml -f compose.lakehouse.yaml -f compose.analytics.yaml -f compose.kafka.yaml "$@"
+        }
+        ready=0
+        for attempt in $(seq 1 30); do
+          if dc exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --list > /dev/null 2>&1; then
+            ready=1; break
+          fi
+          sleep 3
+        done
+        test "$ready" = 1
+        dc exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 \
+          --create --if-not-exists --topic emap.events.orders.v1 --partitions 3 --replication-factor 1
+        # Execute only the reviewed Chapter 5 SQL blocks for the outbox.
+        cat manuscript_blocks/119-5.4.txt manuscript_blocks/120-5.4.txt | dc exec -T postgres psql -U emap -d emap -v ON_ERROR_STOP=1
+        dc up -d connect
+    - name: Register Debezium connectors
+      run: |
+        set -euo pipefail
+        ready=0
+        for attempt in $(seq 1 60); do
+          if curl -fsS --max-time 5 http://127.0.0.1:8083/connectors > /dev/null 2>&1; then
+            ready=1; break
+          fi
+          sleep 3
+        done
+        test "$ready" = 1
+        for connector in emap-postgres emap-outbox; do
+          curl -fsS --max-time 60 -X PUT -H 'Content-Type: application/json' \
+            --data "@infra/kafka/$connector.json" \
+            "http://127.0.0.1:8083/connectors/$connector/config" > /dev/null
+        done
+        .venv/bin/python - <<'PY' | tee reports/cdc-connectors.json
+        import json,time,urllib.request
+        deadline = time.monotonic()+180
+        while time.monotonic()<deadline:
+            observed = {}
+            for name in ("emap-postgres","emap-outbox"):
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:8083/connectors/{name}/status",timeout=5) as response:
+                        s = json.load(response)
+                except OSError:
+                    continue
+                state = s["connector"]["state"]
+                tasks = [t["state"] for t in s["tasks"]]
+                if state=="FAILED" or "FAILED" in tasks:
+                    raise RuntimeError(f"{name} failed; check its status")
+                observed[name] = {"connector":state,"tasks":tasks}
+            if len(observed)==2 and all(v["connector"]=="RUNNING" and v["tasks"]==["RUNNING"] for v in observed.values()):
+                print(json.dumps(observed)); break
+            time.sleep(3)
+        else:
+            raise TimeoutError("Debezium connectors not ready")
+        PY
+    - name: Verify live CDC snapshots and transactional events
+      run: |
+        set -euo pipefail
+        set -a; source .env; set +a
+        .venv/bin/python - <<'PY' | tee reports/cdc-events.json
+        import json, os, time
+        from datetime import datetime, timedelta
+        import psycopg
+        from confluent_kafka import Consumer,TopicPartition,OFFSET_BEGINNING
+
+        tables = {"orders":"order_id","order_lines":"order_line_id","products":"product_id"}
+        cdc = {f"emap.cdc.source.{t}":t for t in tables}
+        event_topic = "emap.events.orders.v1"
+        topics = set(cdc)|{event_topic}
+        snapshots = {t:set() for t in tables}
+        changes, outbox = [], {}
+        with psycopg.connect(os.environ["EMAP_DSN"]) as db:
+            expected = {t:{row[0] for row in db.execute(f"SELECT {pk} FROM source.{t}")} for t,pk in tables.items()}
+        assert all(len(v)==3 for v in expected.values())
+        c = Consumer({"bootstrap.servers":"127.0.0.1:9092","group.id":"emap-live-cdc-probe","enable.auto.commit":False,"auto.offset.reset":"earliest"})
+
+        def wait_until(predicate,description):
+            deadline = time.monotonic()+120
+            while time.monotonic()<deadline:
+                if predicate(): return
+                msg = c.poll(1)
+                if msg is None: continue
+                if msg.error(): raise RuntimeError(msg.error())
+                if msg.value() is None: continue
+                event = json.loads(msg.value())
+                if msg.topic() in cdc:
+                    t = cdc[msg.topic()]
+                    key = json.loads(msg.key())[tables[t]]
+                    if event["op"]=="r": snapshots[t].add(key)
+                    if t=="orders" and key==102 and event["op"]=="u":
+                        changes.append(event["after"]["order_status"])
+                elif msg.topic()==event_topic and isinstance(event,dict):
+                    eid = event.get("event_id")
+                    if eid in {"emap-order-102-cancelled-v1","emap-order-102-completed-v1"}:
+                        assert msg.key()==b"102"
+                        assert type(event["schema_version"]) is int and event["schema_version"]==1
+                        assert event["order_id"]==102
+                        assert event["event_type"]=="order."+event["order_status"].lower()
+                        assert datetime.fromisoformat(event["event_time"]).utcoffset()==timedelta(0)
+                        if eid in outbox: assert outbox[eid]==event["order_status"]
+                        outbox[eid]=event["order_status"]
+            raise TimeoutError(description)
+
+        try:
+            deadline = time.monotonic()+120
+            while time.monotonic()<deadline:
+                meta = c.list_topics(timeout=5).topics
+                if all(t in meta and not meta[t].error and meta[t].partitions for t in topics):
+                    break
+                time.sleep(3)
+            else:
+                raise TimeoutError("Required CDC topics missing")
+            c.assign([TopicPartition(t,p,OFFSET_BEGINNING) for t in sorted(topics) for p in meta[t].partitions])
+            wait_until(lambda:snapshots==expected,"Initial snapshot incomplete")
+            deadline = time.monotonic()+90
+            while time.monotonic()<deadline:
+                with psycopg.connect(os.environ["EMAP_DSN"]) as db:
+                    count = db.execute("SELECT count(*) FROM pg_replication_slots WHERE active AND slot_name IN ('emap_cdc_slot','emap_outbox_slot')").fetchone()[0]
+                if count==2: break
+                time.sleep(2)
+            else:
+                raise TimeoutError("Both replication slots must be active")
+            for state,eid in (("CANCELLED","emap-order-102-cancelled-v1"),("COMPLETED","emap-order-102-completed-v1")):
+                with psycopg.connect(os.environ["EMAP_DSN"]) as db:
+                    db.execute("SELECT source.set_order_status(%s,%s,%s)",(102,state,eid))
+                    assert db.execute("SELECT order_status FROM source.orders WHERE order_id=102").fetchone()[0]==state
+                wait_until(lambda:bool(changes) and changes[-1]==state and outbox.get(eid)==state,f"CDC/outbox event missing: {state}")
+            assert changes==["CANCELLED","COMPLETED"] and len(outbox)==2
+            with psycopg.connect(os.environ["EMAP_DSN"]) as db:
+                count=db.execute("SELECT count(*) FROM source.order_outbox").fetchone()[0]
+                assert count==2
+            print(json.dumps({"status":"passed","snapshot_rows":{t:len(v) for t,v in snapshots.items()},"order_102_transitions":changes,"outbox_events":outbox,"outbox_database_rows":count},sort_keys=True))
+        finally:
+            c.close()
+        PY
+    - name: Initialize empty lakehouse namespaces and start Trino
+      run: |
+        set -euo pipefail
+        set -a; source versions.env; source .env; set +a
+        dc() {
+          docker compose --env-file versions.env --env-file .env -f compose.yaml -f compose.lakehouse.yaml -f compose.analytics.yaml -f compose.kafka.yaml "$@"
+        }
+        packages="org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:$ICEBERG_VERSION,org.apache.iceberg:iceberg-aws-bundle:$ICEBERG_VERSION,org.postgresql:postgresql:$POSTGRES_JDBC_VERSION"
+        run_spark() {
+          dc run --rm -T -e EMAP_INGEST_PASSWORD spark --master 'local[2]' \
+            --conf spark.jars.ivy=/tmp/ivy \
+            --conf 'spark.redaction.regex=(?i)secret|password|token|access[.]?key|credential' \
+            --packages "$packages" "/workspace/processing/lakehouse/$1.py"
+        }
+        cat > processing/lakehouse/ci_batch_init.py <<'PY'
+        from session import create_session
+        spark=create_session("EMAP-batch-initialization")
+        try:
+            for ns in ("bronze","silver","gold"):
+                spark.sql(f"CREATE NAMESPACE IF NOT EXISTS emap.{ns}")
+        finally:
+            spark.stop()
+        PY
+        trap 'rm -f processing/lakehouse/ci_batch_init.py' EXIT
+        run_spark ci_batch_init
+        dc up -d trino
+        ready=0
+        for attempt in $(seq 1 40); do
+          if curl -fsS --max-time 5 http://127.0.0.1:8085/v1/info > /tmp/emap-trino-info.json 2>/dev/null &&
+            python -c 'import json; assert not json.load(open("/tmp/emap-trino-info.json")).get("starting",True)' 2>/dev/null; then
+            ready=1
+            break
+          fi
+          sleep 3
+        done
+        test "$ready" = 1
+    - name: Run real Airflow DAG and deliberate input failure
+      run: |
+        set -euo pipefail
+        source orchestration/airflow_env.sh
+        export AIRFLOW__CORE__LOAD_EXAMPLES=False
+        export AIRFLOW__CORE__TEST_CONNECTION=Disabled
+        .venv-airflow/bin/airflow db migrate
+        .venv-airflow/bin/airflow db check
+        # Test mode executes the real repository DAG's tasks, without a persistent scheduler.
+        .venv/bin/python -m http.server 8765 --bind 127.0.0.1 --directory datasets/fixtures >/tmp/emap-airflow-http.log 2>&1 &
+        fixture_pid=$!
+        trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
+        curl -fsS --retry 5 --retry-connrefused --max-time 10 http://127.0.0.1:8765/products.json >/dev/null
+        .venv-airflow/bin/airflow dags test emap_batch_pipeline 2026-01-03T00:00:00+00:00
+        # Only remove the disposable fixture server, then prove a new DAG run fails closed.
+        kill "$fixture_pid"
+        wait "$fixture_pid" || true
+        trap - EXIT
+        if curl -fsS --max-time 3 http://127.0.0.1:8765/products.json >/dev/null 2>&1; then
+          echo 'Fixture endpoint unexpectedly remained accessible'; exit 1
+        fi
+        set +e
+        .venv-airflow/bin/airflow dags test emap_batch_pipeline 2026-01-04T00:00:00+00:00
+        rejection_exit=$?
+        set -e
+        echo "Deliberate failure run CLI exit: $rejection_exit (metadata and evidence checked next)"
+    - name: Verify Airflow task states, release evidence and quarantine
+      run: |
+        set -euo pipefail
+        source orchestration/airflow_env.sh
+        .venv/bin/python - <<'PY'
+        import os,json,csv,hashlib
+        from pathlib import Path
+        from decimal import Decimal
+        import psycopg
+        root=Path("reports/airflow")
+        accepted=list(root.glob("*/accepted.json"))
+        quarantined=list(root.glob("*/quarantine.json"))
+        assert len(accepted)==1 and len(quarantined)==1,(accepted,quarantined)
+        a=json.loads(accepted[0].read_text())
+        q=json.loads(quarantined[0].read_text())
+        ar,qr=accepted[0].parent,quarantined[0].parent
+        assert ar!=qr and a["run_id"]!=q["run_id"]
+        assert a["status"]=="accepted" and a["completed_revenue"]=="45.00"
+        assert not (ar/"quarantine.json").exists()
+        assert q["status"]=="quarantined" and q["release_authorized"] is False
+        assert not (qr/"accepted.json").exists() and not (qr/"governance_release.json").exists()
+        assert a["gold_sha256"]==hashlib.sha256((ar/"gold.csv").read_bytes()).hexdigest()
+        cdc=json.loads((ar/"cdc.json").read_text())
+        assert cdc["status"]=="passed" and cdc["rows"]==3 and Decimal(str(cdc["completed_revenue"]))==Decimal("45.00")
+        assert "EMAP_CDC_PUBLISH=verified" in (ar/"cdc_publish.txt").read_text().splitlines()
+        stages=("stage_products","ingest_batch","transform_batch","increment_products","verify_batch","verify_gold_sql","reconcile_cdc","publish_cdc_state","dbt_build","maintain_gold","verify_analytics","release_gate")
+        with psycopg.connect(host="127.0.0.1",port=5433,dbname="emap_airflow",user="emap_airflow",password=os.environ["EMAP_AIRFLOW_PASSWORD"]) as db:
+            def states(run):
+                row=db.execute("SELECT state FROM dag_run WHERE dag_id=%s AND run_id=%s",("emap_batch_pipeline",run)).fetchone()
+                assert row is not None
+                tasks=dict(db.execute("SELECT task_id,state FROM task_instance WHERE dag_id=%s AND run_id=%s",("emap_batch_pipeline",run)).fetchall())
+                return row[0],tasks
+            good,good_tasks=states(a["run_id"])
+            bad,bad_tasks=states(q["run_id"])
+        assert good=="success" and all(good_tasks.get(s)=="success" for s in stages), (good,good_tasks)
+        assert good_tasks.get("quarantine_run")=="skipped",good_tasks
+        assert bad=="failed" and bad_tasks.get("stage_products")=="failed" and bad_tasks.get("quarantine_run")=="failed", (bad,bad_tasks)
+        assert bad_tasks.get("release_gate") in {"upstream_failed","skipped"},bad_tasks
+        tests={}
+        for d in ("dbt-build","dbt-test"):
+            results=json.loads((ar/d/"run_results.json").read_text())["results"]
+            tests[d]={"passed_tests":sum(x["status"]=="pass" for x in results),"successful_models":sum(x["status"]=="success" for x in results)}
+            assert tests[d]["passed_tests"]>=12
+        evidence={"status":"passed","mode":"airflow_dags_test","accepted_run":a["run_id"],"quarantined_run":q["run_id"],"accepted_tasks":good_tasks,"quarantined_tasks":bad_tasks,"dbt":tests,"cdc_publication_readback":"verified","cdc_rows":cdc["rows"],"gold_sha256":a["gold_sha256"],"completed_revenue":a["completed_revenue"]}
+        Path("reports/airflow-validation.json").write_text(json.dumps(evidence,indent=2))
+        print(json.dumps(evidence,indent=2))
+        PY
+    - name: Provision independent catalog and storage reader; verify S3 policies
+      run: |
+        set -euo pipefail
+        set -a; source versions.env; source .env; set +a
+        # Run the repository's actual provisioning script without emitting generated secrets.
+        if ! bash governance/provision_reader.sh >/tmp/emap-reader-provision.log 2>&1; then
+          echo 'Repository reader provisioning failed; inspect grants and RustFS CLI compatibility.'
+          exit 1
+        fi
+        set -a; source .env; set +a
+        echo "::add-mask::$POLARIS_READER_ID"
+        echo "::add-mask::$POLARIS_READER_SECRET"
+        echo "::add-mask::$LAKEHOUSE_READER_SECRET_KEY"
+        .venv/bin/python - <<'PY' | tee reports/storage-permissions.json
+        import os,json,boto3
+        from botocore.config import Config
+        from botocore.exceptions import ClientError
+        def s3(key,secret):
+            return boto3.client("s3", endpoint_url="http://127.0.0.1:9000",
+                aws_access_key_id=os.environ[key],aws_secret_access_key=os.environ[secret],
+                region_name="us-east-1",config=Config(s3={"addressing_style":"path"},connect_timeout=5,read_timeout=10,retries={"max_attempts":2}))
+        admin=s3("RUSTFS_ACCESS_KEY","RUSTFS_SECRET_KEY")
+        writer=s3("LAKEHOUSE_ACCESS_KEY","LAKEHOUSE_SECRET_KEY")
+        reader=s3("LAKEHOUSE_READER_ACCESS_KEY","LAKEHOUSE_READER_SECRET_KEY")
+        bucket="emap-warehouse"; other="emap-ci-isolation"; key="ci-governance-probe.txt"; body=b"controlled permission probe"
+        def denied(call):
+            try: call()
+            except ClientError as e:
+                assert e.response["ResponseMetadata"]["HTTPStatusCode"]==403,e.response["Error"]["Code"]
+            else: raise AssertionError("Unexpected storage permission")
+        admin.create_bucket(Bucket=other)
+        admin.put_object(Bucket=other,Key=key,Body=body)
+        writer.put_object(Bucket=bucket,Key=key,Body=body)
+        assert reader.get_object(Bucket=bucket,Key=key)["Body"].read()==body
+        assert writer.get_object(Bucket=bucket,Key=key)["Body"].read()==body
+        denied(lambda:reader.put_object(Bucket=bucket,Key=key,Body=b"denied"))
+        denied(lambda:reader.delete_object(Bucket=bucket,Key=key))
+        denied(lambda:reader.get_object(Bucket=other,Key=key))
+        denied(lambda:writer.get_object(Bucket=other,Key=key))
+        denied(lambda:writer.put_object(Bucket=other,Key=key,Body=b"denied"))
+        assert reader.get_object(Bucket=bucket,Key=key)["Body"].read()==body
+        writer.delete_object(Bucket=bucket,Key=key)
+        admin.delete_object(Bucket=other,Key=key)
+        admin.delete_bucket(Bucket=other)
+        print(json.dumps({"status":"passed","writer_read_write":True,"reader_read":True,"reader_write_delete_denied":True,"other_bucket_access_denied":True}))
+        PY
+    - name: Configure TLS, password authentication, RBAC and audit listener
+      run: |
+        set -euo pipefail
+        set -a; source versions.env; source .env; set +a
+        dc() { docker compose --env-file versions.env --env-file .env -f compose.yaml -f compose.lakehouse.yaml -f compose.analytics.yaml -f compose.kafka.yaml "$@"; }
+        secure_dc() { docker compose --env-file versions.env --env-file .env -f compose.yaml -f compose.lakehouse.yaml -f compose.analytics.yaml -f compose.kafka.yaml -f compose.security.yaml "$@"; }
+        report=$(dirname "$(find reports/airflow -name accepted.json -print -quit)")
+        test -f "$report/accepted.json"
+        .venv/bin/python governance/build_lineage.py "$report"
+        dc exec -T trino trino --user emap_orchestration --output-format CSV_HEADER \
+          --execute "$(cat transformations/dbt/analytics_acceptance.sql)" > "$report/governance-current.csv"
+        cmp "$report/gold.csv" "$report/governance-current.csv"
+        # Preserve the base configuration and append the security templates exactly as documented.
+        SEC=infra/trino/secure
+        mkdir -p "$SEC"
+        dc cp trino:/etc/trino/. "$SEC/"
+        printf '\n' >> "$SEC/config.properties"
+        cat infra/trino/secure_templates/config.properties >> "$SEC/config.properties"
+        printf '\nevent-listener.config-files=/etc/trino/kafka-event-listener.properties\n' >> "$SEC/config.properties"
+        for file in access-control.properties group-provider.properties groups.txt kafka-event-listener.properties password-authenticator.properties rules.json; do
+          cp "infra/trino/secure_templates/$file" "$SEC/$file"
+        done
+        umask 077
+        openssl req -x509 -newkey rsa:2048 -nodes -days 3 -subj '/CN=localhost' \
+          -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
+          -keyout "$SEC/server.key" -out "$SEC/server.crt" >/dev/null 2>&1
+        cat "$SEC/server.key" "$SEC/server.crt" > "$SEC/server.pem"
+        command -v htpasswd >/dev/null || { sudo apt-get update && sudo apt-get install -y apache2-utils; }
+        touch "$SEC/password.db"
+        for user in analyst steward bi ai; do
+          pw=$(openssl rand -hex 24)
+          echo "::add-mask::$pw"
+          printf '%s\n' "$pw" | htpasswd -Bi -C 12 "$SEC/password.db" "emap_$user"
+          printf 'EMAP_%s_PASSWORD=%s\n' "${user^^}" "$pw" >> .env
+        done
+        secret=$(openssl rand -hex 32)
+        echo "::add-mask::$secret"
+        printf 'TRINO_INTERNAL_SECRET=%s\n' "$secret" >> .env
+        set -a; source .env; set +a
+        # Allow container user to read private keys/password hashes without world-readable permissions.
+        uid=$(docker run --rm --entrypoint id "trinodb/trino:$TRINO_VERSION" -u)
+        gid=$(docker run --rm --entrypoint id "trinodb/trino:$TRINO_VERSION" -g)
+        sudo chown -R "$uid:$gid" "$SEC"
+        sudo find "$SEC" -type d -exec chmod 755 {} +
+        sudo find "$SEC" -type f ! -name server.key ! -name server.pem ! -name password.db -exec chmod 644 {} +
+        sudo chmod 600 "$SEC/server.key" "$SEC/server.pem" "$SEC/password.db"
+        dc exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 \
+          --create --if-not-exists --topic emap.audit.trino.v1 --partitions 1 --replication-factor 1 --config max.message.bytes=5242880
+        # Create the repository's versioned semantic view and controlled point-in-time feature fixture.
+        trino_csv() {
+          dc exec -T trino trino --user emap_orchestration --output-format CSV_HEADER --execute "$1"
+        }
+        trino_csv "CREATE SCHEMA IF NOT EXISTS emap.lab"
+        trino_csv "$(cat governance/semantic/sales_metrics_v1.sql)"
+        trino_csv "$(cat analytics/features/product_features_v1.sql)"
+        trino_csv "SELECT * FROM emap.lab.product_features_v1 ORDER BY as_of_date" > "$report/features.csv"
+        trino_csv 'SELECT snapshot_id FROM emap.lab."product_features_v1$refs" WHERE name = '"'"'main'"'"'' > "$report/feature_snapshot.csv"
+        trino_csv "$(cat transformations/dbt/analytics_acceptance.sql)" > "$report/delivery-current.csv"
+        cmp "$report/gold.csv" "$report/delivery-current.csv"
+        # Suspend the unprotected writer query endpoint while testing readers.
+        dc stop trino
+        secure_dc up -d trino-secure
+        ready=0
+        for attempt in $(seq 1 60); do
+          if curl -fsS --max-time 5 --cacert "$SEC/server.crt" --user "emap_analyst:$EMAP_ANALYST_PASSWORD" https://localhost:8443/v1/info >/tmp/emap-secure-info.json 2>/dev/null &&
+             python -c 'import json; assert not json.load(open("/tmp/emap-secure-info.json")).get("starting",True)' 2>/dev/null; then
+            ready=1; break
+          fi
+          sleep 3
+        done
+        test "$ready" = 1
+    - name: Validate secure identities, data masking, audit events and governance acceptance
+      run: |
+        set -euo pipefail
+        set -a; source .env; set +a
+        report=$(dirname "$(find reports/airflow -name accepted.json -print -quit)")
+        export EMAP_CI_REPORT="$report"
+        # Query the secure endpoint using the actual generated identities and CA, not an insecure bypass.
+        .venv-dbt/bin/python - <<'PY'
+        import os,json,uuid,base64,ssl
+        from pathlib import Path
+        from decimal import Decimal
+        from urllib.request import Request,urlopen
+        from urllib.error import HTTPError
+        from trino.auth import BasicAuthentication
+        from trino.dbapi import connect
+        from trino.exceptions import TrinoUserError
+        root=Path(os.environ["EMAP_CI_REPORT"])
+        tag="emap_ci_"+uuid.uuid4().hex
+        cert="infra/trino/secure/server.crt"
+        expected={}
+        def query(user,label,sql,denied=False):
+            marker=tag+"_"+label
+            with connect(host="localhost",port=8443,http_scheme="https",user=user,
+                auth=BasicAuthentication(user,os.environ["EMAP_"+user.split("_",1)[1].upper()+"_PASSWORD"]),verify=cert) as conn:
+                cursor=conn.cursor()
+                try:
+                    cursor.execute("/* "+marker+" */ "+sql)
+                    rows=cursor.fetchall()
+                except TrinoUserError as e:
+                    assert denied and e.error_name=="PERMISSION_DENIED",e.error_name
+                    rows=None
+                    query_id=getattr(e,"query_id",None) or cursor.query_id
+                else:
+                    assert not denied,"Unexpectedly authorized"
+                    query_id=cursor.query_id
+                assert isinstance(query_id,str) and query_id,marker
+                expected[marker]={"user":user,"denied":denied,"query_id":query_id}
+                return rows
+        for user in ("emap_analyst","emap_bi","emap_ai"):
+            r=query(user,user+"_read","SELECT line_count, completed_line_count, completed_order_count, completed_revenue FROM emap.gold.daily_sales_metrics")
+            assert len(r)==1 and tuple(r[0][:3])==(3,2,2) and Decimal(str(r[0][3]))==Decimal("45.00"),r
+            query(user,user+"_denied","SELECT order_id FROM emap.gold.fct_sales",True)
+        query("emap_analyst","write_denied","CREATE TABLE emap.gold.ci_forbidden (id bigint)",True)
+        assert [tuple(r) for r in query("emap_steward","mask","SELECT order_id, order_line_id FROM emap.gold.fct_sales")]==[(None,None)]*3
+        contract=json.loads(Path("governance/contracts/daily_sales.json").read_text())
+        columns=dict(query("emap_analyst","schema_contract","SELECT column_name,data_type FROM emap.information_schema.columns WHERE table_schema='gold' AND table_name='daily_sales_metrics'"))
+        for name,typ in contract["required_columns"].items():
+            actual=columns.get(name,"").replace(" ","")
+            assert actual==typ or (typ=="decimal" and actual.startswith("decimal(") and actual.endswith(",2)")),name
+        bad=base64.b64encode(b"emap_invalid:invalid-password").decode()
+        req=Request("https://localhost:8443/v1/statement",data=b"SELECT 1",headers={"Authorization":"Basic "+bad,"X-Trino-User":"emap_invalid"})
+        try:
+            with urlopen(req,context=ssl.create_default_context(cafile=cert),timeout=10):
+                raise AssertionError("Bad credentials accepted")
+        except HTTPError as e:
+            assert e.code==401,e.code
+        (root/"security-probes.json").write_text(json.dumps({"status":"passed","tls_certificate_verified":True,"invalid_credentials_http_status":401,"expected_audit":expected,"contract_columns":columns},indent=2))
+        PY
+        # Match actual server-issued query identifiers, not just SQL comments.
+        .venv/bin/python - <<'PY'
+        import os,json,time
+        from pathlib import Path
+        from confluent_kafka import Consumer,TopicPartition
+        root=Path(os.environ["EMAP_CI_REPORT"])
+        expected=json.loads((root/"security-probes.json").read_text())["expected_audit"]
+        ids={v["query_id"]:k for k,v in expected.items()}
+        assert len(ids)==len(expected)==9
+        topic="emap.audit.trino.v1"
+        c=Consumer({"bootstrap.servers":"127.0.0.1:9092","group.id":"emap-ci-governance-audit","enable.auto.commit":False,"fetch.message.max.bytes":5242880})
+        seen={}
+        observed=0
+        shapes=[]
+        initial=None
+        tp=TopicPartition(topic,0)
+        def event_records(value,depth=0):
+            # Kafka listener implementations can wrap or JSON-encode the event.
+            if depth>6: return
+            if isinstance(value,str) and value.lstrip().startswith(("{","[")):
+                try: value=json.loads(value)
+                except (ValueError,TypeError): return
+            if isinstance(value,dict):
+                metadata=value.get("metadata",value.get("queryMetadata",value.get("query_metadata")))
+                context=value.get("context",value.get("queryContext",value.get("query_context")))
+                if isinstance(metadata,dict) and isinstance(context,dict) and ("queryId" in metadata or "query_id" in metadata):
+                    yield metadata,context
+                # Inspect the envelope and nested object fields, not arbitrary query text.
+                for k,v in value.items():
+                    if isinstance(v,(dict,list)) or (isinstance(v,str) and k in {"event","eventPayload","event_payload","payload","data","queryCompletedEvent","query_completed_event","queryEvent"}):
+                        yield from event_records(v,depth+1)
+            elif isinstance(value,list):
+                for v in value: yield from event_records(v,depth+1)
+        try:
+            lo,high=c.get_watermark_offsets(tp,timeout=10,cached=False)
+            initial=[lo,high]
+            c.assign([TopicPartition(topic,0,lo)])
+            until=time.monotonic()+150
+            while time.monotonic()<until and len(seen)<len(expected):
+                msg=c.poll(1)
+                if msg is None: continue
+                if msg.error(): raise RuntimeError(msg.error())
+                observed+=1
+                event=json.loads(msg.value())
+                records=list(event_records(event))
+                if len(shapes)<12:
+                    shapes.append({"partition":msg.partition(),"offset":msg.offset(),"top_level_keys":sorted(event) if isinstance(event,dict) else type(event).__name__,"decoded_query_ids":[m.get("queryId",m.get("query_id")) for m,_ in records]})
+                for metadata,context in records:
+                    query_id=metadata.get("queryId",metadata.get("query_id"))
+                    if query_id not in ids: continue
+                    marker=ids[query_id]
+                    want=expected[marker]
+                    assert context.get("user")==want["user"],(marker,"audit user mismatch")
+                    state=metadata.get("queryState",metadata.get("query_state"))
+                    assert state==("FAILED" if want["denied"] else "FINISHED"),(marker,state)
+                    seen[marker]={"query_id":query_id,"user":context["user"],"query_state":state,"partition":msg.partition(),"offset":msg.offset(),"sql":metadata.get("query")}
+            assert set(seen)==set(expected),{"missing":sorted(set(expected)-set(seen)),"messages_read":observed,"initial_watermark":initial,"message_shapes":shapes}
+            assert len({v["query_id"] for v in seen.values()})==len(expected)
+        finally:
+            try: final=list(c.get_watermark_offsets(tp,timeout=10,cached=False))
+            except Exception: final=None
+            c.close()
+            diagnostic={"topic":topic,"initial_watermark":initial,"final_watermark":final,"messages_read":observed,"matched_queries":len(seen),"missing_query_ids":[expected[k]["query_id"] for k in sorted(set(expected)-set(seen))],"message_shapes":shapes}
+            (root/"audit-diagnostics.json").write_text(json.dumps(diagnostic,indent=2))
+            print(json.dumps(diagnostic))
+        (root/"query-audit.json").write_text(json.dumps({"status":"passed","source":topic,"events":seen},indent=2))
+        print(json.dumps({"audit_events_verified":len(seen),"status":"passed"}))
+        PY
+        # Exercise the actual governance acceptance script in this disposable CI lab.
+        # The explicit VERIFIED input is only sent after programmatic verification of actual audit events.
+        # It is a test-only machine review, not operator approval of a production release.
+        .venv-dbt/bin/python - <<'PY'
+        import builtins,getpass,runpy,sys,os,json,hashlib
+        from pathlib import Path
+        root=Path(os.environ["EMAP_CI_REPORT"])
+        audit=json.loads((root/"query-audit.json").read_text())
+        assert audit["status"]=="passed" and len(audit["events"])==9
+        # Script prompts for temporary credentials; do not print them or place them on argv.
+        def password(prompt=""):
+            return os.environ["EMAP_STEWARD_PASSWORD" if "Steward" in prompt else "EMAP_ANALYST_PASSWORD"]
+        def answer(prompt=""):
+            assert "Verified current analyst/steward audit events" in prompt
+            return "VERIFIED"
+        getpass.getpass=password
+        builtins.input=answer
+        sys.argv=["governance/approve_product.py",str(root)]
+        runpy.run_path(sys.argv[0],run_name="__main__")
+        release=json.loads((root/"governance_release.json").read_text())
+        accepted=json.loads((root/"accepted.json").read_text())
+        assert release["status"]=="governance_approved"
+        assert release["run_id"]==accepted["run_id"] and release["gold_sha256"]==accepted["gold_sha256"]
+        assert release["audit_sha256"]==hashlib.sha256((root/"query-audit.json").read_bytes()).hexdigest()
+        Path("reports/governance-validation.json").write_text(json.dumps({"status":"passed","scope":"disposable CI lab; automated audit attestation, not production human approval","run_id":release["run_id"],"gold_sha256":release["gold_sha256"],"audit_events":len(audit["events"]),"governance_release_created":True},indent=2))
+        PY
+    - name: Install pinned Superset and initialize its PostgreSQL metadata store
+      run: |
+        set -euo pipefail
+        umask 077
+        for key in EMAP_SUPERSET_PASSWORD SUPERSET_SECRET_KEY SUPERSET_ADMIN_PASSWORD; do
+          value=$(openssl rand -hex 32)
+          echo "::add-mask::$value"
+          printf '%s=%s\n' "$key" "$value" >> .env
+        done
+        set -a; source versions.env; source .env; set +a
+        docker compose --env-file versions.env --env-file .env -f compose.yaml -f compose.lakehouse.yaml -f compose.analytics.yaml -f compose.kafka.yaml exec -T postgres psql -U emap -d emap -v ON_ERROR_STOP=1 -v superset_pw="$EMAP_SUPERSET_PASSWORD" <<'SQL'
+        SELECT format('CREATE ROLE emap_superset LOGIN PASSWORD %L', :'superset_pw')
+        \gexec
+        CREATE DATABASE emap_superset OWNER emap_superset;
+        SQL
+        python -m venv .venv-superset
+        .venv-superset/bin/python -m pip install "apache-superset[postgres,trino]==6.1.0"
+        export FLASK_APP=superset
+        export SUPERSET_CONFIG_PATH="$PWD/analytics/superset_config.py"
+        .venv-superset/bin/superset db upgrade
+        .venv-superset/bin/superset fab create-admin --username emap_ci_admin --firstname EMAP --lastname CI --email emap-ci@example.invalid --password "$SUPERSET_ADMIN_PASSWORD"
+        .venv-superset/bin/superset init
+    - name: Validate live Superset chart data using the governed reader
+      run: |
+        set -euo pipefail
+        set -a; source .env; set +a
+        export FLASK_APP=superset
+        export SUPERSET_CONFIG_PATH="$PWD/analytics/superset_config.py"
+        report=$(dirname "$(find reports/airflow -name governance_release.json -print -quit)")
+        test -f "$report/governance_release.json"
+        export EMAP_CI_REPORT="$report"
+        .venv-superset/bin/superset run --host 127.0.0.1 -p 8088 --with-threads >/tmp/emap-superset.log 2>&1 &
+        pid=$!
+        trap 'kill "$pid" 2>/dev/null || true' EXIT
+        ready=0
+        for attempt in $(seq 1 60); do
+          if curl -fsS --max-time 5 http://127.0.0.1:8088/health >/dev/null 2>&1; then
+            ready=1; break
+          fi
+          kill -0 "$pid" || { echo "Superset server stopped before readiness"; exit 1; }
+          sleep 3
+        done
+        test "$ready" = 1
+        .venv-superset/bin/python - <<'PY'
+        import json,os,requests
+        from datetime import datetime,timezone,date
+        from decimal import Decimal
+        from pathlib import Path
+        from urllib.parse import quote
+        from importlib.metadata import version
+        root=Path(os.environ["EMAP_CI_REPORT"])
+        base="http://127.0.0.1:8088"
+        session=requests.Session()
+        def call(method,path,expected,**kw):
+            r=session.request(method,base+path,timeout=90,**kw)
+            if r.status_code not in expected:
+                # Only print endpoint/status; responses can include database connection secrets.
+                raise RuntimeError(f"{method} {path} returned HTTP {r.status_code}")
+            return r.json()
+        token=call("POST","/api/v1/security/login",(200,),json={"username":"emap_ci_admin","password":os.environ["SUPERSET_ADMIN_PASSWORD"],"provider":"db","refresh":True})["access_token"]
+        session.headers.update({"Authorization":"Bearer "+token,"Referer":base+"/"})
+        csrf=call("GET","/api/v1/security/csrf_token/",(200,))["result"]
+        session.headers["X-CSRFToken"]=csrf
+        uri="trino://emap_bi:"+quote(os.environ["EMAP_BI_PASSWORD"],safe="")+"@localhost:8443/emap/gold"
+        extra=json.dumps({"engine_params":{"connect_args":{"http_scheme":"https","verify":str(Path("infra/trino/secure/server.crt").resolve())}}})
+        db=call("POST","/api/v1/database/",(201,),json={"database_name":"EMAP Governed Sales","sqlalchemy_uri":uri,"configuration_method":"sqlalchemy_form","extra":extra,"expose_in_sqllab":False,"allow_ctas":False,"allow_cvas":False,"allow_dml":False,"allow_file_upload":False})
+        dbid=db["id"]
+        dataset=call("POST","/api/v1/dataset/",(201,),json={"database":dbid,"catalog":"emap","schema":"gold","table_name":"sales_metrics_v1"})
+        did=dataset["id"]
+        columns=["order_date","completed_order_count","completed_revenue"]
+        query={"datasource":{"id":did,"type":"table"},"force":True,"queries":[{"columns":columns,"metrics":[],"filters":[],"row_limit":100,"time_range":"No filter","orderby":[["order_date",True]]}],"result_format":"json","result_type":"full"}
+        # Create a persisted table chart backed by the governed view and execute the real chart-data API.
+        params={"datasource":f"{did}__table","viz_type":"table","query_mode":"raw","all_columns":columns,"row_limit":100,"time_range":"No filter"}
+        chart=call("POST","/api/v1/chart/",(201,),json={"slice_name":"EMAP Governed Sales Metrics","viz_type":"table","datasource_id":did,"datasource_type":"table","params":json.dumps(params),"query_context":json.dumps(query)})
+        cid=chart["id"]
+        loaded=call("GET",f"/api/v1/chart/{cid}",(200,))["result"]
+        assert loaded["slice_name"]=="EMAP Governed Sales Metrics"
+        response=call("POST","/api/v1/chart/data",(200,),json=query)
+        result=response["result"]
+        assert len(result)==1 and isinstance(result[0]["data"],list)
+        rows=result[0]["data"]
+        assert len(rows)==1,rows
+        def date_string(v):
+            if isinstance(v,(int,float)):
+                return datetime.fromtimestamp(v/1000 if abs(v)>1e11 else v,tz=timezone.utc).date().isoformat()
+            return date.fromisoformat(str(v)[:10]).isoformat()
+        actual=[[date_string(r["order_date"]),int(r["completed_order_count"]),str(Decimal(str(r["completed_revenue"])).quantize(Decimal("0.01")))] for r in rows]
+        assert actual==[["2026-01-01",2,"45.00"]],actual
+        (root/"bi_metrics.json").write_text(json.dumps(actual,indent=2))
+        (root/"superset-validation.json").write_text(json.dumps({"status":"passed","superset_version":version("apache-superset"),"database_id":dbid,"dataset_id":did,"chart_id":cid,"dataset":"emap.gold.sales_metrics_v1","trino_identity":"emap_bi","tls_verified":True,"chart_query_http_status":200,"records":actual,"scope":"live chart-data API, not browser-rendered dashboard or Superset viewer-role certification"},indent=2))
+        print("Superset persisted chart and live chart-data query verified")
+        PY
+    - name: Validate snapshot-pinned AI retrieval, revocation and feature evidence
+      run: |
+        set -euo pipefail
+        set -a; source .env; set +a
+        report=$(dirname "$(find reports/airflow -name governance_release.json -print -quit)")
+        test -f "$report/bi_metrics.json"
+        export EMAP_CI_REPORT="$report"
+        .venv-dbt/bin/python - <<'PY'
+        import builtins,getpass,runpy,sys,os,json,io,contextlib
+        from pathlib import Path
+        root=Path(os.environ["EMAP_CI_REPORT"])
+        getpass.getpass=lambda prompt="":os.environ["EMAP_AI_PASSWORD"]
+        def retrieve():
+            sys.argv=["analytics/ai/retrieve_sales.py",str(root),"2026-01-01","2026-01-01"]
+            output=io.StringIO()
+            with contextlib.redirect_stdout(output):
+                runpy.run_path(sys.argv[0],run_name="__main__")
+            return json.loads(output.getvalue())
+        result=retrieve()
+        assert result["status"]=="retrieved"
+        (root/"ai_evidence.json").write_text(json.dumps(result,indent=2))
+        # Prove a revoked release is rejected by the exact repository retrieval program.
+        revoked=root/"governance_revoked.json"
+        assert not revoked.exists()
+        try:
+            revoked.write_text(json.dumps({"reason":"controlled negative CI probe"}))
+            try: retrieve()
+            except PermissionError as e:
+                assert str(e)=="Unapproved data product"
+            else: raise AssertionError("Revoked product was returned")
+        finally:
+            revoked.unlink()
+        (root/"ai-revocation.json").write_text(json.dumps({"status":"passed","revoked_release_denied":True},indent=2))
+        PY
+        .venv-dbt/bin/python analytics/verify_delivery.py "$report"
+        .venv/bin/python - <<'PY'
+        import os,json,hashlib
+        from pathlib import Path
+        root=Path(os.environ["EMAP_CI_REPORT"])
+        a=json.loads((root/"accepted.json").read_text())
+        b=json.loads((root/"superset-validation.json").read_text())
+        ai=json.loads((root/"ai_evidence.json").read_text())
+        revoked=json.loads((root/"ai-revocation.json").read_text())
+        assert b["status"]=="passed" and ai["status"]=="retrieved" and revoked["revoked_release_denied"]
+        assert a["gold_sha256"]==ai["gold_sha256"]==hashlib.sha256((root/"delivery-current.csv").read_bytes()).hexdigest()
+        Path("reports/bi-ai-delivery-validation.json").write_text(json.dumps({"status":"passed","run_id":a["run_id"],"gold_sha256":a["gold_sha256"],"superset_version":b["superset_version"],"chart_id":b["chart_id"],"ai_snapshot":ai["snapshot_id"],"revenue":"45.00","point_in_time_feature_fixture":"verified","revoked_release_denied":True,"scope":"Superset chart API and AI-ready retrieval; synthetic feature history, not a live model or production dashboard-user certification"},indent=2))
+        PY
+    - name: Save BI and AI delivery evidence
+      if: always()
+      uses: actions/upload-artifact@v6
+      with:
+        name: emap-bi-ai-delivery-evidence
+        path: |
+          reports/bi-ai-delivery-validation.json
+          reports/governance-validation.json
+          reports/airflow/*/accepted.json
+          reports/airflow/*/gold.csv
+          reports/airflow/*/governance_release.json
+          reports/airflow/*/query-audit.json
+          reports/airflow/*/delivery-current.csv
+          reports/airflow/*/features.csv
+          reports/airflow/*/feature_snapshot.csv
+          reports/airflow/*/bi_metrics.json
+          reports/airflow/*/superset-validation.json
+          reports/airflow/*/ai_evidence.json
+          reports/airflow/*/ai-revocation.json
+        if-no-files-found: warn
+        retention-days: 30
+    - name: Clean up disposable infrastructure and temporary credentials
+      run: |
+        if [ -s .env ] && grep -q '^KAFKA_CLUSTER_ID=' .env; then
+          # Required security variables can be absent when a setup step failed.
+          docker compose --env-file versions.env --env-file .env -f compose.yaml -f compose.lakehouse.yaml -f compose.analytics.yaml -f compose.kafka.yaml -f compose.security.yaml down -v --remove-orphans
+        fi
+        sudo rm -rf infra/trino/secure
+        rm -f .env /tmp/emap-reader-provision.log
+      if: always()
