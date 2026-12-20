@@ -682,9 +682,21 @@ jobs:
         CREATE DATABASE emap_superset OWNER emap_superset;
         SQL
         python -m venv .venv-superset
-        .venv-superset/bin/python -m pip install "apache-superset[postgres,trino]==6.1.0" "rich==14.2.0"
+        # Superset 6.1.0 has broad dependency ranges; use its release constraints.
+        curl -fsSL --retry 5 --retry-all-errors --connect-timeout 15 --max-time 90 \
+          https://raw.githubusercontent.com/apache/superset/6.1.0/requirements/base.txt \
+          -o /tmp/emap-superset-base.txt
+        # Remove the release's local editable source checkout, not its version pins.
+        grep -v '^-e ' /tmp/emap-superset-base.txt > /tmp/emap-superset-constraints.txt
+        grep -Fx 'flask-caching==2.3.1' /tmp/emap-superset-constraints.txt
+        grep -Fx 'rich==13.9.4' /tmp/emap-superset-constraints.txt
+        grep -Fx 'cachetools==6.2.1' /tmp/emap-superset-constraints.txt
+        .venv-superset/bin/python -m pip install \
+          --constraint /tmp/emap-superset-constraints.txt \
+          "apache-superset[postgres,trino]==6.1.0" "rich==13.9.4" "cachetools==6.2.1"
         .venv-superset/bin/python -m pip check
-        .venv-superset/bin/python -c "from rich.console import Console; print('Superset CLI dependency available')"
+        .venv-superset/bin/python -c "from importlib.metadata import version; from rich.console import Console; import cachetools; assert version('Flask-Caching') == '2.3.1'; print('Superset dependency compatibility checks passed')"
+        .venv-superset/bin/python -m pip freeze > reports/superset-dependencies.txt
         export FLASK_APP=superset
         export SUPERSET_CONFIG_PATH="$PWD/analytics/superset_config.py"
         .venv-superset/bin/superset db upgrade
@@ -814,6 +826,7 @@ jobs:
         name: emap-bi-ai-delivery-evidence
         path: |
           reports/bi-ai-delivery-validation.json
+          reports/superset-dependencies.txt
           reports/governance-validation.json
           reports/airflow/*/accepted.json
           reports/airflow/*/gold.csv
