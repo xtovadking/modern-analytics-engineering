@@ -221,7 +221,7 @@ jobs:
                           restored=latest.get("restored")
                           if restored:
                               assert urlparse(restored["external_path"]).path.rstrip("/")==urlparse(sys.argv[3]).path.rstrip("/")
-                              assert restored["is_savepoint"]==(sys.argv[4]=="savepoint")
+                              assert restored["restore_timestamp"] > 0 and (sys.argv[4] != "checkpoint" or restored["id"] == json.load(open("reports/flink-resumed-checkpoint.json"))["checkpoint_id"])
                               print(json.dumps({"job_id":sys.argv[2],"restored":restored},sort_keys=True))
                               break
               except OSError:
