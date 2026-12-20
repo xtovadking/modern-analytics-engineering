@@ -179,6 +179,7 @@ The book, manuscript, cover artwork, illustrations, and non-code book content re
 Copyright © 2026 Xto Vadking. All rights reserved for the book and its non-code content.
 
 Third-party software remains subject to its respective licensing terms.
+
 ---
 
 Companion resources for *Modern Analytics Engineering* — Xto Vadking.
