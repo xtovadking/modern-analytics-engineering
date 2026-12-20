@@ -724,19 +724,51 @@ jobs:
         done
         test "$ready" = 1
         .venv-superset/bin/python - <<'PY'
-        import json,os,requests
+        import base64,json,os,re,requests
         from datetime import datetime,timezone,date
         from decimal import Decimal
         from pathlib import Path
         from urllib.parse import quote
         from importlib.metadata import version
+        from sqlalchemy import create_engine,text
         root=Path(os.environ["EMAP_CI_REPORT"])
         base="http://127.0.0.1:8088"
         session=requests.Session()
+        def redact(value):
+            value=str(value)
+            # Redact all generated credentials, including encoded forms; never log authentication headers.
+            secrets=[]
+            for key,secret in os.environ.items():
+                if secret and any(word in key.upper() for word in ("PASSWORD","SECRET","TOKEN","ACCESS_KEY","API_KEY")):
+                    secrets.extend((secret,quote(secret,safe="")))
+            for header in ("Authorization","X-CSRFToken"):
+                token_value=session.headers.get(header,"")
+                if token_value:
+                    secrets.extend((token_value,token_value.removeprefix("Bearer ")))
+            if os.environ.get("EMAP_BI_PASSWORD"):
+                secrets.append(base64.b64encode(("emap_bi:"+os.environ["EMAP_BI_PASSWORD"]).encode()).decode())
+            for secret in sorted(set(secrets)-{""},key=len,reverse=True):
+                value=value.replace(secret,"[REDACTED]")
+            value=re.sub(r"(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@",r"\1[REDACTED]@",value)
+            value=re.sub(r"(?i)\b[0-9a-f]{24,}\b","[REDACTED]",value)
+            value=re.sub(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+","[REDACTED]",value)
+            return value[:1600]
         def call(method,path,expected,**kw):
             r=session.request(method,base+path,timeout=90,**kw)
             if r.status_code not in expected:
-                # Only print endpoint/status; responses can include database connection secrets.
+                # Only selected structured diagnostic fields, never the full HTTP response or request.
+                try:
+                    payload=r.json()
+                    detail={k:payload[k] for k in ("message","errors","error_type") if isinstance(payload,dict) and k in payload}
+                    # Drop arbitrary objects (e.g. connection settings) in nested error metadata.
+                    if isinstance(detail.get("errors"),list):
+                        detail["errors"]=[{k:e[k] for k in ("message","error_type","level") if k in e} for e in detail["errors"] if isinstance(e,dict)]
+                    if isinstance(detail.get("message"),dict):
+                        detail["message"]={k:v for k,v in detail["message"].items() if k in ("table","table_name","sql","catalog","schema","database","columns","datasource","query_context")}
+                    msg=redact(json.dumps(detail,default=str))
+                except (ValueError,TypeError):
+                    msg="No JSON error detail"
+                print(f"{method} {path} HTTP {r.status_code}: {msg}",flush=True)
                 raise RuntimeError(f"{method} {path} returned HTTP {r.status_code}")
             return r.json()
         token=call("POST","/api/v1/security/login",(200,),json={"username":"emap_ci_admin","password":os.environ["SUPERSET_ADMIN_PASSWORD"],"provider":"db","refresh":True})["access_token"]
@@ -745,11 +777,32 @@ jobs:
         session.headers["X-CSRFToken"]=csrf
         uri="trino://emap_bi:"+quote(os.environ["EMAP_BI_PASSWORD"],safe="")+"@localhost:8443/emap/gold"
         extra=json.dumps({"engine_params":{"connect_args":{"http_scheme":"https","verify":str(Path("infra/trino/secure/server.crt").resolve())}}})
+        columns=["order_date","completed_order_count","completed_revenue"]
+        semantic_sql="SELECT "+", ".join(columns)+" FROM emap.gold.sales_metrics_v1"
+        # Check the exact driver, credentials, TLS configuration and semantic view used by Superset.
+        engine=create_engine(uri,connect_args=json.loads(extra)["engine_params"]["connect_args"])
+        try:
+            with engine.connect() as connection:
+                identity=connection.execute(text("SELECT current_user")).scalar()
+                assert identity=="emap_bi","Unexpected Trino connection identity"
+                direct=connection.execute(text(semantic_sql)).fetchall()
+                assert len(direct)==1 and str(direct[0][0])=="2026-01-01" and int(direct[0][1])==2 and Decimal(str(direct[0][2]))==Decimal("45.00"),"Unexpected semantic view values"
+        except Exception as exc:
+            raise RuntimeError("Governed SQLAlchemy preflight failed: "+redact(exc)) from None
+        finally:
+            engine.dispose()
+        print("Governed Trino SQLAlchemy connection and semantic view verified",flush=True)
         db=call("POST","/api/v1/database/",(201,),json={"database_name":"EMAP Governed Sales","sqlalchemy_uri":uri,"configuration_method":"sqlalchemy_form","extra":extra,"expose_in_sqllab":False,"allow_ctas":False,"allow_cvas":False,"allow_dml":False,"allow_file_upload":False})
         dbid=db["id"]
-        dataset=call("POST","/api/v1/dataset/",(201,),json={"database":dbid,"catalog":"emap","schema":"gold","table_name":"sales_metrics_v1"})
+        # Use a virtual dataset over the governed view: do not require physical table reflection,
+        # system catalog privileges, or access to the underlying restricted sales fact.
+        dataset_name="EMAP Governed Sales Metrics"
+        dataset=call("POST","/api/v1/dataset/",(201,),json={"database":dbid,"catalog":"emap","schema":"gold","table_name":dataset_name,"sql":semantic_sql})
         did=dataset["id"]
-        columns=["order_date","completed_order_count","completed_revenue"]
+        saved_dataset=call("GET",f"/api/v1/dataset/{did}",(200,))["result"]
+        assert saved_dataset["sql"].strip().rstrip(";")==semantic_sql
+        assert set(columns).issubset({c["column_name"] for c in saved_dataset["columns"]})
+        print("Superset SQL-backed governed dataset created and its columns verified",flush=True)
         query={"datasource":{"id":did,"type":"table"},"force":True,"queries":[{"columns":columns,"metrics":[],"filters":[],"row_limit":100,"time_range":"No filter","orderby":[["order_date",True]]}],"result_format":"json","result_type":"full"}
         # Create a persisted table chart backed by the governed view and execute the real chart-data API.
         params={"datasource":f"{did}__table","viz_type":"table","query_mode":"raw","all_columns":columns,"row_limit":100,"time_range":"No filter"}
@@ -769,7 +822,7 @@ jobs:
         actual=[[date_string(r["order_date"]),int(r["completed_order_count"]),str(Decimal(str(r["completed_revenue"])).quantize(Decimal("0.01")))] for r in rows]
         assert actual==[["2026-01-01",2,"45.00"]],actual
         (root/"bi_metrics.json").write_text(json.dumps(actual,indent=2))
-        (root/"superset-validation.json").write_text(json.dumps({"status":"passed","superset_version":version("apache-superset"),"database_id":dbid,"dataset_id":did,"chart_id":cid,"dataset":"emap.gold.sales_metrics_v1","trino_identity":"emap_bi","tls_verified":True,"chart_query_http_status":200,"records":actual,"scope":"live chart-data API, not browser-rendered dashboard or Superset viewer-role certification"},indent=2))
+        (root/"superset-validation.json").write_text(json.dumps({"status":"passed","superset_version":version("apache-superset"),"database_id":dbid,"dataset_id":did,"chart_id":cid,"dataset":"emap.gold.sales_metrics_v1","dataset_type":"virtual","dataset_sql":semantic_sql,"sqlalchemy_preflight":True,"trino_identity":"emap_bi","tls_verified":True,"chart_query_http_status":200,"records":actual,"scope":"live chart-data API, not browser-rendered dashboard or Superset viewer-role certification"},indent=2))
         print("Superset persisted chart and live chart-data query verified")
         PY
     - name: Validate snapshot-pinned AI retrieval, revocation and feature evidence
