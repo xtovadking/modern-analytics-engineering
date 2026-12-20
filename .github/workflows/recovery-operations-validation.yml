@@ -390,7 +390,7 @@ jobs:
           test "$target_pg" = "${RECOVERY_PROJECT}_postgres_data"
           test "$target_s3" = "${RECOVERY_PROJECT}_lakehouse_data"
           export TARGET_PG_VOLUME="$target_pg" TARGET_S3_VOLUME="$target_s3"
-          dc exec -T postgres psql -U emap -d emap -tA -v ON_ERROR_STOP=1 --execute "SELECT to_regnamespace('source') IS NULL AND to_regnamespace('polaris_schema') IS NULL" | grep -Fx t
+          dc exec -T postgres psql -U emap -d emap -tA -v ON_ERROR_STOP=1 --command "SELECT to_regnamespace('source') IS NULL AND to_regnamespace('polaris_schema') IS NULL" | grep -Fx t
           # pg_dump captures database objects, not cluster-global login roles. Recreate this lab's
           # roles with its existing temporary passwords before restoring ownership and ACLs.
           dc exec -T postgres psql -U emap -d emap -v ON_ERROR_STOP=1 -v polaris_pw="$POLARIS_DB_PASSWORD" -v ingest_pw="$EMAP_INGEST_PASSWORD" <<'SQL'
