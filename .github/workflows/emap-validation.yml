@@ -1,0 +1,64 @@
+
+name: EMAP Core Validation
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/emap-validation.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  baseline-validation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements/dev.txt
+
+      - name: Run local regression tests
+        run: |
+          .venv/bin/python tests/test_release_regressions.py
+          .venv/bin/python tests/test_consumer_recovery.py
+
+      - name: Prepare disposable database
+        run: |
+          password=$(openssl rand -hex 16)
+          echo "::add-mask::$password"
+          umask 077
+          printf 'POSTGRES_PASSWORD=%s\n' "$password" > .env
+          printf 'EMAP_DSN=postgresql://emap:%s@127.0.0.1:5433/emap\n' "$password" >> .env
+
+      - name: Validate live PostgreSQL warehouse
+        run: |
+          docker compose version
+          make baseline-assessment RESET_FIXTURE=1
+
+      - name: Save verification evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: baseline-validation-results
+          path: reports/
+          if-no-files-found: warn
+
+      - name: Clean up disposable infrastructure
+        if: always()
+        run: |
+          if [ -f .env ]; then
+            docker compose --env-file versions.env --env-file .env down -v
+            rm -f .env
+          fi
