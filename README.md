@@ -170,6 +170,15 @@ See the [technical verification report](FINAL_TECHNICAL_VERIFICATION.md), [recor
 
 Use the repository's **Issues** tab to report reproducible errors. Include the chapter and section number, relevant file path, runtime versions, commands executed, and sanitized error output. Never include passwords, tokens, secret keys, or sensitive datasets.
 
+## License and Copyright
+
+The original companion source code, code examples, and software configurations are licensed under the [MIT License](LICENSE).
+
+The book, manuscript, cover artwork, illustrations, and non-code book content remain separately protected by copyright.
+
+Copyright © 2026 Xto Vadking. All rights reserved for the book and its non-code content.
+
+Third-party software remains subject to its respective licensing terms.
 ---
 
 Companion resources for *Modern Analytics Engineering* — Xto Vadking.
