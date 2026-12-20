@@ -1,0 +1,180 @@
+name: EMAP Kubernetes Trino Smoke Validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kubernetes-smoke-validation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      KIND_CLUSTER: emap-ci
+      KUBE_CONTEXT: kind-emap-ci
+      KUBE_NAMESPACE: emap-lab
+      KUBECONFIG: /tmp/emap-ci-kubeconfig
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install verified Kubernetes lab tooling
+        run: |
+          set -euo pipefail
+          mkdir -p reports "$RUNNER_TEMP/emap-bin"
+          cd "$RUNNER_TEMP/emap-bin"
+          fetch() { curl -fsSL --retry 5 --retry-all-errors --connect-timeout 15 --max-time 120 "$1" -o "$2"; }
+          kind_base=https://github.com/kubernetes-sigs/kind/releases/download/v0.30.0
+          fetch "$kind_base/kind-linux-amd64" kind-linux-amd64
+          fetch "$kind_base/kind-linux-amd64.sha256sum" kind-linux-amd64.sha256sum
+          sha256sum -c kind-linux-amd64.sha256sum
+          mv kind-linux-amd64 kind
+          kube_base=https://dl.k8s.io/release/v1.34.0/bin/linux/amd64
+          fetch "$kube_base/kubectl" kubectl
+          fetch "$kube_base/kubectl.sha256" kubectl.sha256
+          printf '%s  kubectl\n' "$(cat kubectl.sha256)" | sha256sum -c -
+          chmod 755 kind kubectl
+          echo "$RUNNER_TEMP/emap-bin" >> "$GITHUB_PATH"
+          command -v helm
+          helm version --short
+
+      - name: Create isolated kind cluster and render the book's Helm configuration
+        run: |
+          set -euo pipefail
+          kind version | tee reports/kind-version.txt
+          kubectl version --client -o json > reports/kubectl-version.json
+          helm version --short > reports/helm-version.txt
+          kind create cluster --name "$KIND_CLUSTER" --kubeconfig "$KUBECONFIG" \
+            --image kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a \
+            --wait 180s
+          kubectl --context "$KUBE_CONTEXT" cluster-info
+          kubectl --context "$KUBE_CONTEXT" get nodes -o json > reports/kubernetes-nodes.json
+          helm repo add trino https://trinodb.github.io/charts/
+          helm repo update
+          helm show chart trino/trino --version 1.45.0 > reports/trino-chart.yaml
+          helm template emap-query trino/trino --version 1.45.0 --namespace "$KUBE_NAMESPACE" \
+            -f infra/kubernetes/trino-values.yaml > reports/trino-rendered.yaml
+          test -s reports/trino-rendered.yaml
+          sha256sum infra/kubernetes/trino-values.yaml > reports/values.sha256
+          docker pull trinodb/trino:484
+          kind load docker-image trinodb/trino:484 --name "$KIND_CLUSTER"
+
+      - name: Deploy the exact Trino Helm chart and verify ready replicas
+        run: |
+          set -euo pipefail
+          helm upgrade --install emap-query trino/trino --version 1.45.0 \
+            --kube-context "$KUBE_CONTEXT" --namespace "$KUBE_NAMESPACE" --create-namespace \
+            -f infra/kubernetes/trino-values.yaml --atomic --wait --timeout 10m
+          k() { kubectl --context "$KUBE_CONTEXT" -n "$KUBE_NAMESPACE" "$@"; }
+          k rollout status deployment/emap-query-coordinator --timeout=180s
+          k rollout status deployment/emap-query-worker --timeout=180s
+          k get pods,deployments,services -o wide | tee reports/kubernetes-workloads.txt
+          k get deployment emap-query-coordinator emap-query-worker -o json > reports/trino-deployments.json
+          helm status emap-query --kube-context "$KUBE_CONTEXT" -n "$KUBE_NAMESPACE" -o json > reports/helm-status.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("reports")
+          items=json.loads((p/"trino-deployments.json").read_text())["items"]
+          observed={x["metadata"]["name"]:x for x in items}
+          for name,replicas in (("emap-query-coordinator",1),("emap-query-worker",2)):
+              d=observed[name]
+              assert d["spec"]["replicas"]==replicas
+              assert d["status"].get("readyReplicas",0)==replicas
+              assert d["status"].get("availableReplicas",0)==replicas
+              images=[c["image"] for c in d["spec"]["template"]["spec"]["containers"]]
+              assert any(image.endswith("trinodb/trino:484") for image in images),images
+          assert json.loads((p/"helm-status.json").read_text())["info"]["status"]=="deployed"
+          PY
+
+      - name: Verify actual Trino node registration and execute TPC-H SQL
+        run: |
+          set -euo pipefail
+          k() { kubectl --context "$KUBE_CONTEXT" -n "$KUBE_NAMESPACE" "$@"; }
+          sql() { k exec deploy/emap-query-coordinator -- trino --user emap_lab --output-format CSV_HEADER --execute "$1"; }
+          ready=0
+          for attempt in $(seq 1 30); do
+            if sql "SELECT node_id, coordinator, state FROM system.runtime.nodes ORDER BY node_id" > reports/trino-runtime-nodes.csv; then
+              if python - <<'PY'
+          import csv
+          with open("reports/trino-runtime-nodes.csv") as f:
+              nodes=list(csv.DictReader(f))
+          assert len(nodes)==3
+          assert len({n["node_id"] for n in nodes})==3
+          assert all(n["state"].lower()=="active" for n in nodes)
+          assert sum(n["coordinator"].lower()=="true" for n in nodes)==1
+          assert sum(n["coordinator"].lower()=="false" for n in nodes)==2
+          PY
+              then
+                ready=1
+                break
+              fi
+            fi
+            sleep 5
+          done
+          test "$ready" = 1
+          sql "SELECT version() AS trino_version" > reports/trino-version.csv
+          sql "SELECT COUNT(*) AS nation_count FROM tpch.tiny.nation" > reports/tpch-nation.csv
+          sql "SELECT COUNT(*) AS orders_count FROM tpch.tiny.orders" > reports/tpch-orders.csv
+          python - <<'PY'
+          import csv,hashlib,json
+          from pathlib import Path
+          root=Path("reports")
+          def rows(name):
+              with (root/name).open() as f:
+                  return list(csv.DictReader(f))
+          nodes=rows("trino-runtime-nodes.csv")
+          assert len(nodes)==3 and all(n["state"].lower()=="active" for n in nodes)
+          assert sum(n["coordinator"].lower()=="true" for n in nodes)==1
+          assert sum(n["coordinator"].lower()=="false" for n in nodes)==2
+          assert rows("trino-version.csv")==[{"trino_version":"484"}]
+          assert int(rows("tpch-nation.csv")[0]["nation_count"])==25
+          assert int(rows("tpch-orders.csv")[0]["orders_count"])==15000
+          result={"status":"passed","chart_version":"1.45.0","trino_version":"484","kubernetes_version":"1.34.0","coordinator_count":1,"worker_count":2,"active_nodes":3,"nation_count":25,"orders_count":15000,"values_sha256":hashlib.sha256(Path("infra/kubernetes/trino-values.yaml").read_bytes()).hexdigest(),"runtime_nodes_sha256":hashlib.sha256((root/"trino-runtime-nodes.csv").read_bytes()).hexdigest(),"scope":"independent Trino TPC-H smoke test on a disposable single-host kind cluster; not integrated EMAP lakehouse on Kubernetes, cloud deployment, high availability, or in-flight query recovery"}
+          (root/"kubernetes-smoke-validation.json").write_text(json.dumps(result,indent=2))
+          print(json.dumps(result,indent=2))
+          PY
+
+      - name: Capture deployment status for troubleshooting
+        if: failure()
+        run: |
+          mkdir -p reports
+          kubectl --context "$KUBE_CONTEXT" -n "$KUBE_NAMESPACE" get pods,deployments,services -o wide > reports/kubernetes-diagnostics.txt 2>&1 || true
+          kubectl --context "$KUBE_CONTEXT" -n "$KUBE_NAMESPACE" get events --sort-by=.lastTimestamp > reports/kubernetes-events.txt 2>&1 || true
+
+      - name: Save Kubernetes smoke-test evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: emap-kubernetes-smoke-evidence
+          path: |
+            reports/kubernetes-smoke-validation.json
+            reports/kind-version.txt
+            reports/kubectl-version.json
+            reports/helm-version.txt
+            reports/trino-chart.yaml
+            reports/values.sha256
+            reports/trino-rendered.yaml
+            reports/trino-deployments.json
+            reports/kubernetes-workloads.txt
+            reports/trino-runtime-nodes.csv
+            reports/trino-version.csv
+            reports/tpch-nation.csv
+            reports/tpch-orders.csv
+            reports/kubernetes-diagnostics.txt
+            reports/kubernetes-events.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Delete the isolated local cluster
+        if: always()
+        run: |
+          if command -v kind >/dev/null; then
+            kind delete cluster --name "$KIND_CLUSTER" || true
+          fi
+          rm -f "$KUBECONFIG"
