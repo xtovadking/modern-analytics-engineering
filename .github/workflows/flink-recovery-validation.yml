@@ -1,0 +1,341 @@
+name: EMAP Live Flink and Recovery Validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  flink-recovery-validation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install pinned dependencies
+        run: |
+          set -euo pipefail
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements/streaming.txt
+          source versions.env
+          mkdir -p infra/flink/lib reports
+          download() {
+            local group="$1" artifact="$2" version="$3"
+            curl -fL --retry 3 --max-time 180 \
+              "https://repo.maven.apache.org/maven2/org/apache/$group/$artifact/$version/$artifact-$version.jar" \
+              -o "infra/flink/lib/$artifact-$version.jar"
+          }
+          download flink flink-sql-connector-kafka "$FLINK_KAFKA_CONNECTOR_VERSION"
+          download iceberg iceberg-flink-runtime-1.20 "$ICEBERG_VERSION"
+          download iceberg iceberg-aws-bundle "$ICEBERG_VERSION"
+          download hadoop hadoop-client-api 3.3.6
+          download hadoop hadoop-client-runtime 3.3.6
+
+      - name: Prepare isolated laboratory and start infrastructure
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s\n' 'RUSTFS_ACCESS_KEY=emaplabstorage' 'POLARIS_CLIENT_ID=emap_admin' \
+            'POLARIS_WRITER_ID=pending' 'POLARIS_WRITER_SECRET=pending' > .env
+          for key in POSTGRES_PASSWORD POLARIS_DB_PASSWORD RUSTFS_SECRET_KEY POLARIS_CLIENT_SECRET EMAP_CDC_PASSWORD; do
+            value=$(openssl rand -hex 24)
+            echo "::add-mask::$value"
+            printf '%s=%s\n' "$key" "$value" >> .env
+          done
+          source versions.env
+          source .env
+          # Initial isolated lakehouse profile: no claim of final storage-policy validation.
+          printf 'LAKEHOUSE_ACCESS_KEY=%s\nLAKEHOUSE_SECRET_KEY=%s\n' "$RUSTFS_ACCESS_KEY" "$RUSTFS_SECRET_KEY" >> .env
+          cluster_id=$(docker run --rm --entrypoint /opt/kafka/bin/kafka-storage.sh "apache/kafka:$KAFKA_VERSION" random-uuid)
+          test -n "$cluster_id"
+          printf 'KAFKA_CLUSTER_ID=%s\n' "$cluster_id" >> .env
+          set -a; source versions.env; source .env; set +a
+          dc() {
+            docker compose --env-file versions.env --env-file .env -f compose.yaml -f compose.lakehouse.initial.yaml -f compose.kafka.yaml -f compose.flink.yaml "$@"
+          }
+          dc up -d --wait --wait-timeout 90 postgres rustfs kafka
+          dc exec -T postgres psql -U emap -d emap -v ON_ERROR_STOP=1 -v pw="$POLARIS_DB_PASSWORD" <<'SQL'
+          SELECT format('CREATE ROLE polaris LOGIN PASSWORD %L', :'pw')
+          WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'polaris')
+          \gexec
+          CREATE SCHEMA IF NOT EXISTS polaris_schema AUTHORIZATION polaris;
+          SQL
+          dc run --rm -T polaris-bootstrap bootstrap -r EMAP -c "EMAP,$POLARIS_CLIENT_ID,$POLARIS_CLIENT_SECRET"
+          dc up -d polaris
+          .venv/bin/python - <<'PY'
+          import os,time,boto3
+          from botocore.config import Config
+          from confluent_kafka.admin import AdminClient
+          s3=boto3.client("s3",endpoint_url="http://127.0.0.1:9000",
+              aws_access_key_id=os.environ["RUSTFS_ACCESS_KEY"],
+              aws_secret_access_key=os.environ["RUSTFS_SECRET_KEY"],region_name="us-east-1",
+              config=Config(s3={"addressing_style":"path"},connect_timeout=3,read_timeout=3,retries={"max_attempts":0}))
+          admin=AdminClient({"bootstrap.servers":"127.0.0.1:9092"})
+          for attempt in range(40):
+              try:
+                  buckets=s3.list_buckets()["Buckets"]
+                  assert admin.list_topics(timeout=3).brokers
+                  break
+              except Exception:
+                  if attempt==39: raise
+                  time.sleep(3)
+          if "emap-warehouse" not in [b["Name"] for b in buckets]:
+              s3.create_bucket(Bucket="emap-warehouse")
+          s3.head_bucket(Bucket="emap-warehouse")
+          PY
+          for topic in emap.events.orders.validation.v1 emap.events.orders.validation.late.v1; do
+            dc exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 \
+              --create --topic "$topic" --partitions 1 --replication-factor 1
+          done
+
+      - name: Bootstrap Polaris catalog and writer
+        run: |
+          set -euo pipefail
+          set -a; source .env; set +a
+          get_token() {
+            curl -fsS --max-time 8 http://127.0.0.1:8181/api/catalog/v1/oauth/tokens \
+              -H 'Polaris-Realm: EMAP' --user "$POLARIS_CLIENT_ID:$POLARIS_CLIENT_SECRET" \
+              -d grant_type=client_credentials -d scope=PRINCIPAL_ROLE:ALL |
+              python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])'
+          }
+          POLARIS_TOKEN=""
+          for attempt in $(seq 1 40); do
+            if POLARIS_TOKEN=$(get_token 2>/dev/null) && [ -n "$POLARIS_TOKEN" ]; then break; fi
+            sleep 3
+          done
+          test -n "$POLARIS_TOKEN"
+          echo "::add-mask::$POLARIS_TOKEN"
+          api() {
+            curl -fsS --max-time 30 -X "$1" "http://127.0.0.1:8181/api/management/v1/$2" \
+              -H "Authorization: Bearer $POLARIS_TOKEN" -H 'Polaris-Realm: EMAP' \
+              -H 'Content-Type: application/json' -d "$3"
+          }
+          api POST catalogs '@infra/lakehouse/catalog.json' > /dev/null
+          api POST principals '{"principal":{"name":"emap_writer"}}' | python -c 'import json,sys,shlex
+          c=json.load(sys.stdin)["credentials"]
+          print("POLARIS_WRITER_ID="+shlex.quote(c["clientId"]))
+          print("POLARIS_WRITER_SECRET="+shlex.quote(c["clientSecret"]))' >> .env
+          set -a; source .env; set +a
+          echo "::add-mask::$POLARIS_WRITER_ID"
+          echo "::add-mask::$POLARIS_WRITER_SECRET"
+          api POST principal-roles '{"principalRole":{"name":"writer"}}' > /dev/null
+          api POST catalogs/emap/catalog-roles '{"catalogRole":{"name":"content_writer"}}' > /dev/null
+          api PUT principals/emap_writer/principal-roles '{"principalRole":{"name":"writer"}}' > /dev/null
+          api PUT principal-roles/writer/catalog-roles/emap '{"catalogRole":{"name":"content_writer"}}' > /dev/null
+          api PUT catalogs/emap/catalog-roles/content_writer/grants '{"grant":{"type":"catalog","privilege":"CATALOG_MANAGE_CONTENT"}}' > /dev/null
+
+      - name: Execute live Flink checkpoint and savepoint exercises
+        run: |
+          set -euo pipefail
+          set -a; source versions.env; source .env; set +a
+          dc() {
+            docker compose --env-file versions.env --env-file .env -f compose.yaml -f compose.lakehouse.initial.yaml -f compose.kafka.yaml -f compose.flink.yaml "$@"
+          }
+          packages="org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:$ICEBERG_VERSION,org.apache.iceberg:iceberg-aws-bundle:$ICEBERG_VERSION,org.postgresql:postgresql:$POSTGRES_JDBC_VERSION"
+          spark_query() {
+            dc run --rm -T spark --master 'local[2]' --conf spark.jars.ivy=/tmp/ivy \
+              --conf 'spark.redaction.regex=(?i)secret|password|token|access[.]?key|credential' \
+              --packages "$packages" /workspace/processing/lakehouse/ci_stream_receipt.py "$@"
+          }
+          # Independent Spark read-back using the existing catalog session.
+          cat > processing/lakehouse/ci_stream_receipt.py <<'PY'
+          import sys,json,time
+          from session import create_session
+          spark=create_session("EMAP-stream-readback")
+          try:
+              if sys.argv[1]=="init":
+                  spark.sql("CREATE NAMESPACE IF NOT EXISTS emap.gold")
+              else:
+                  target="emap.gold.order_event_windows_validation"
+                  n=int(sys.argv[1])
+                  expected=[["2026-01-01 12:00:00","2026-01-01 12:01:00",3,2,1],
+                            ["2026-01-01 12:01:00","2026-01-01 12:02:00",2,1,1]][:n]
+                  deadline=time.monotonic()+180
+                  while time.monotonic()<deadline:
+                      spark.catalog.refreshTable(target)
+                      data=[list(r) for r in spark.sql(f"""
+                        SELECT date_format(window_start,'yyyy-MM-dd HH:mm:ss'),
+                               date_format(window_end,'yyyy-MM-dd HH:mm:ss'),
+                               event_count,completed_events,cancelled_events
+                        FROM {target} ORDER BY window_start
+                      """).collect()]
+                      if data==expected:
+                          print("EMAP_STREAM_ROWS="+json.dumps(data))
+                          break
+                      if data and data!=expected[:len(data)]:
+                          raise RuntimeError("Incorrect window aggregates: "+repr(data))
+                      time.sleep(5)
+                  else:
+                      raise TimeoutError("Expected window results were not committed")
+          finally:
+              spark.stop()
+          PY
+          spark_query init
+          # Give the actual Flink service user ownership of the shared state volume.
+          dc run --rm -T --no-deps --user 0 --entrypoint sh flink-jobmanager -c \
+            'mkdir -p /opt/flink/state/checkpoints /opt/flink/state/savepoints; chown -R flink:flink /opt/flink/state'
+          dc up -d flink-jobmanager flink-taskmanager
+
+          cat > /tmp/emap-flink-rest.py <<'PY'
+          import json,sys,time,urllib.request
+          from urllib.parse import urlparse
+          mode=sys.argv[1]
+          def get(path):
+              with urllib.request.urlopen("http://127.0.0.1:8081"+path,timeout=5) as r:
+                  return json.load(r)
+          deadline=time.monotonic()+150
+          while time.monotonic()<deadline:
+              try:
+                  if mode=="cluster":
+                      if get("/overview")["slots-available"]>=2:
+                          break
+                  elif mode=="job":
+                      ignored=set(sys.argv[2:])
+                      jobs=[j for j in get("/jobs/overview")["jobs"] if j["jid"] not in ignored]
+                      if any(j["state"]=="FAILED" for j in jobs):
+                          raise RuntimeError("Flink job failed")
+                      live=[j["jid"] for j in jobs if j["state"]=="RUNNING"]
+                      if len(live)==1:
+                          print(live[0]); break
+                  elif mode=="terminal":
+                      state=get("/jobs/"+sys.argv[2])["state"]
+                      if state in {"FINISHED","CANCELED","SUSPENDED"}:
+                          break
+                      if state=="FAILED":
+                          raise RuntimeError("Unexpected FAILED state")
+                  else:
+                      stats=get("/jobs/"+sys.argv[2]+"/checkpoints")
+                      latest=stats["latest"]
+                      if mode=="checkpoint":
+                          cp=latest.get("completed")
+                          if cp and cp.get("status")=="COMPLETED" and not cp.get("is_savepoint") and cp.get("external_path"):
+                              print(json.dumps({"job_id":sys.argv[2],"checkpoint_id":cp["id"],"status":cp["status"],"external_path":cp["external_path"],"state_size":cp["state_size"]}))
+                              break
+                      elif mode=="restored":
+                          restored=latest.get("restored")
+                          if restored:
+                              assert urlparse(restored["external_path"]).path.rstrip("/")==urlparse(sys.argv[3]).path.rstrip("/")
+                              assert restored["is_savepoint"]==(sys.argv[4]=="savepoint")
+                              print(json.dumps({"job_id":sys.argv[2],"restored":restored},sort_keys=True))
+                              break
+              except OSError:
+                  pass
+              time.sleep(3)
+          else:
+              raise TimeoutError("Flink REST check timed out: "+mode)
+          PY
+          rest() { .venv/bin/python /tmp/emap-flink-rest.py "$@"; }
+          rest cluster
+          submit() {
+            # Neither rendered SQL nor credentials are persisted as evidence.
+            if ! { printf "SET 'table.dml-sync' = 'false';\n"; .venv/bin/python streaming/flink/render_validation_job.py; } |
+              dc exec -T flink-jobmanager sh -c 'umask 077; f=$(mktemp); trap "rm -f $f" EXIT; cat > "$f"; /opt/flink/bin/sql-client.sh -f "$f"' > /tmp/emap-flink-submit.log 2>&1; then
+              tail -n 80 /tmp/emap-flink-submit.log
+              return 1
+            fi
+            if grep -Eq '\[ERROR\]|Could not execute SQL statement' /tmp/emap-flink-submit.log; then
+              tail -n 80 /tmp/emap-flink-submit.log
+              return 1
+            fi
+          }
+          unset FLINK_RESTORE_PATH
+          submit
+          initial_job=$(rest job)
+          .venv/bin/python streaming/flink_validation_events.py initial
+          spark_query 1 | tee /tmp/emap-first-window.log
+          # First committed window proves the event-time watermark advanced.
+          .venv/bin/python streaming/flink_validation_events.py late
+          cat > /tmp/emap-late.py <<'PY'
+          import json,sys,time
+          from confluent_kafka import Consumer,TopicPartition,OFFSET_BEGINNING
+          topic="emap.events.orders.validation.late.v1"
+          c=Consumer({"bootstrap.servers":"127.0.0.1:9092","group.id":"emap-late-evidence","enable.auto.commit":False})
+          try:
+              c.assign([TopicPartition(topic,0,OFFSET_BEGINNING)])
+              deadline=time.monotonic()+120
+              while time.monotonic()<deadline:
+                  msg=c.poll(1)
+                  if msg is None: continue
+                  if msg.error(): raise RuntimeError(msg.error())
+                  event=json.loads(msg.value())
+                  assert event["event_id"]=="validation-late" and event["event_type"]=="order.completed"
+                  if sys.argv[1]=="final":
+                      low,high=c.get_watermark_offsets(TopicPartition(topic,0),timeout=10)
+                      assert (low,high)==(0,1),"Expected exactly one late event"
+                  print(json.dumps(event))
+                  break
+              else: raise TimeoutError("Late event not delivered")
+          finally:
+              c.close()
+          PY
+          .venv/bin/python /tmp/emap-late.py first > reports/stream_late.json
+          rest checkpoint "$initial_job" | tee reports/flink-initial-checkpoint.json
+          # Non-draining stop preserves open event-time windows for later resumption.
+          dc exec -T flink-jobmanager /opt/flink/bin/flink stop \
+            --savepointPath file:///opt/flink/state/savepoints "$initial_job" | tee /tmp/emap-savepoint.log
+          rest terminal "$initial_job"
+          savepath=$(grep -oE 'file:/+opt/flink/state/savepoints/savepoint-[[:alnum:]-]+' /tmp/emap-savepoint.log | tail -n1)
+          test -n "$savepath"
+          printf '%s\n' "$savepath" > reports/flink-savepoint-path.txt
+          export FLINK_RESTORE_PATH="$savepath"
+          submit
+          resumed_job=$(rest job "$initial_job")
+          rest restored "$resumed_job" "$savepath" savepoint | tee reports/flink-savepoint-restore.json
+          .venv/bin/python streaming/flink_validation_events.py resume
+          spark_query 2 | tee /tmp/emap-resumed-windows.log
+          rest checkpoint "$resumed_job" | tee reports/flink-resumed-checkpoint.json
+
+          # Independently restore from a retained regular checkpoint.
+          checkpoint_path=$(python -c 'import json; print(json.load(open("reports/flink-resumed-checkpoint.json"))["external_path"])')
+          dc exec -T flink-jobmanager /opt/flink/bin/flink cancel "$resumed_job"
+          rest terminal "$resumed_job"
+          export FLINK_RESTORE_PATH="$checkpoint_path"
+          submit
+          recovered_job=$(rest job "$initial_job" "$resumed_job")
+          rest restored "$recovered_job" "$checkpoint_path" checkpoint | tee reports/flink-checkpoint-restore.json
+          rest checkpoint "$recovered_job" | tee reports/flink-recovery-checkpoint.json
+          spark_query 2 | tee /tmp/emap-final-windows.log
+          .venv/bin/python /tmp/emap-late.py final > reports/stream_late.json
+          .venv/bin/python - <<'PY'
+          import csv,json
+          from pathlib import Path
+          def read(p):
+              lines=[line for line in Path(p).read_text().splitlines() if line.startswith("EMAP_STREAM_ROWS=")]
+              assert len(lines)==1
+              return json.loads(lines[0].split("=",1)[1])
+          rows=read("/tmp/emap-final-windows.log")
+          assert rows==read("/tmp/emap-resumed-windows.log")
+          with open("reports/stream_windows.csv","w",newline="") as f:
+              w=csv.writer(f)
+              w.writerow(["window_start","window_end","event_count","completed_events","cancelled_events"])
+              w.writerows(rows)
+          PY
+          .venv/bin/python operations/verify_stream.py reports
+          printf '%s\n' 'Two expected windows, one late event, savepoint and retained-checkpoint restoration verified.' | tee reports/flink-acceptance.txt
+
+      - name: Save Flink evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: emap-flink-recovery-evidence
+          path: |
+            reports/flink-*.json
+            reports/flink-*.txt
+            reports/stream_windows.csv
+            reports/stream_late.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Clean up disposable infrastructure
+        if: always()
+        run: |
+          if [ -s .env ] && grep -q '^KAFKA_CLUSTER_ID=' .env; then
+            docker compose --env-file versions.env --env-file .env -f compose.yaml -f compose.lakehouse.initial.yaml -f compose.kafka.yaml -f compose.flink.yaml down -v
+          fi
+          rm -f .env processing/lakehouse/ci_stream_receipt.py
