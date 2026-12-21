@@ -207,3 +207,4 @@ Third-party software remains subject to its respective licensing terms.
 ---
 
 Companion resources for *Modern Analytics Engineering* — Xto Vadking.
+
