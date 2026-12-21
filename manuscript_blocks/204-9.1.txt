@@ -1,6 +1,22 @@
 python3.11 -m venv .venv-superset
 source .venv-superset/bin/activate
 
-pip install "apache-superset[postgres,trino]==6.1.0"
+BASE=https://raw.githubusercontent.com/apache/superset/6.1.0
+curl -fsSL --retry 5 --retry-all-errors \
+    --connect-timeout 15 --max-time 90 \
+    "$BASE/requirements/base.txt" \
+    -o /tmp/emap-superset-base.txt
+grep -v '^-e ' /tmp/emap-superset-base.txt \
+    > /tmp/emap-superset-constraints.txt
+grep -Fx 'flask-caching==2.3.1' /tmp/emap-superset-constraints.txt
+grep -Fx 'rich==13.9.4' /tmp/emap-superset-constraints.txt
+grep -Fx 'cachetools==6.2.1' /tmp/emap-superset-constraints.txt
+
+python -m pip install \
+    --constraint /tmp/emap-superset-constraints.txt \
+    "apache-superset[postgres,trino]==6.1.0" \
+    "rich==13.9.4" "cachetools==6.2.1"
+python -m pip check
+python -c "from rich.console import Console; import cachetools"
 
 pip freeze > requirements/superset.lock

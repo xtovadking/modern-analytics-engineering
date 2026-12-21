@@ -1,7 +1,21 @@
-kubectl -n emap-lab exec deploy/emap-query-coordinator -- \
-    trino --user emap_lab --execute \
-    "SELECT node_id, coordinator, state FROM system.runtime.nodes"
+k() { kubectl -n emap-lab "$@"; }
+selector='app.kubernetes.io/instance=emap-query'
+component='app.kubernetes.io/component'
+coordinator=$(k get deployment \
+    -l "$selector,$component=coordinator" -o name)
+worker=$(k get deployment \
+    -l "$selector,$component=worker" -o name)
+if [[ ! "$coordinator" =~ ^deployment\.apps/[a-z0-9.-]+$ ||
+      ! "$worker" =~ ^deployment\.apps/[a-z0-9.-]+$ ]]; then
+    echo "Expected one coordinator and one worker deployment"
+    exit 1
+fi
+k rollout status "$coordinator" --timeout=180s
+k rollout status "$worker" --timeout=180s
 
-kubectl -n emap-lab exec deploy/emap-query-coordinator -- \
-    trino --user emap_lab --execute \
+k exec "$coordinator" -- trino --user emap_lab --execute \
+    "SELECT node_id, coordinator, state FROM system.runtime.nodes"
+k exec "$coordinator" -- trino --user emap_lab --execute \
     "SELECT COUNT(*) FROM tpch.tiny.nation"
+k exec "$coordinator" -- trino --user emap_lab --execute \
+    "SELECT COUNT(*) FROM tpch.tiny.orders"

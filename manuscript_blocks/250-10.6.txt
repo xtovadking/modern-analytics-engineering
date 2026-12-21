@@ -1,4 +1,4 @@
-kubectl -n emap-lab get pods
-kubectl -n emap-lab describe deployment emap-query-worker
-kubectl -n emap-lab rollout status deployment/emap-query-worker
-kubectl -n emap-lab logs deployment/emap-query-coordinator --tail=100
+k get pods
+k describe "$worker"
+k rollout status "$worker"
+k logs "$coordinator" --tail=100
