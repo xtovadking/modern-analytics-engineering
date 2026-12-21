@@ -6,6 +6,15 @@ The Enterprise Modern Analytics Platform (EMAP) is a progressive, hands-on engin
 
 > **Implementation status:** This is an educational reference implementation for an isolated laboratory environment. All ten planned validation areas passed in GitHub Actions within their documented test scope on 20 December 2026, including live service integration, controlled recovery, governance probes, BI and AI-ready delivery, and an independent Kubernetes smoke test. See [Live laboratory validation](LIVE_VALIDATION.md) for observed results, evidence provenance, and remaining limitations. These separate workflows do not constitute a single final capstone acceptance run or a production-certified deployment.
 
+## About the Book
+
+*Modern Analytics Engineering* by **Xto Vadking**
+is available on Amazon in three editions:
+
+- [Kindle eBook](https://www.amazon.com/dp/B0HX2PKW4M)
+- [Paperback](https://www.amazon.com/dp/B0HX2YSJG3)
+- [Hardcover](https://www.amazon.com/dp/B0HX34R6RQ)
+
 ## Getting started
 
 Download the repository using **Code → Download ZIP** on GitHub and extract it into an empty directory, or clone it:
