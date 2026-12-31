@@ -216,3 +216,9 @@ Third-party software remains subject to its respective licensing terms.
 ---
 
 Companion resources for *Modern Analytics Engineering* — Xto Vadking.
+
+## XTOV Engineering Newsletter
+
+Build Better AI Systems. Join our free weekly newsletter for practical AI engineering, intelligent automation, data engineering, AI agents, and production-ready systems.
+
+**[Subscribe for free](https://xtov-engineering.kit.com/newsletter)** · [Visit the newsletter website](https://xtov-engineering.kit.com/profile)
